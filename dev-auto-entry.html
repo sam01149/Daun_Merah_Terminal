@@ -120,6 +120,7 @@ tr:hover td{background:rgba(var(--fg-rgb),.02);}
 .tab.active{color:var(--accent);border-bottom-color:var(--accent);}
 .pane{display:none;}
 .pane.active{display:block;}
+body:not(.aatas-active) .aatas-control{display:none!important;}
 .pairbtns{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;}
 .formrow{display:flex;gap:10px;flex-wrap:wrap;}
 .formrow > div{flex:1;min-width:140px;}
@@ -381,8 +382,8 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
         <svg viewBox="0 0 16 16" id="themeIcon"><circle cx="8" cy="8" r="3.4"/><path d="M8 1v2M8 13v2M1 8h2M13 8h2M3.05 3.05l1.4 1.4M11.55 11.55l1.4 1.4M3.05 12.95l1.4-1.4M11.55 4.45l1.4-1.4"/></svg>
         <span id="themeLabel">Gelap</span>
       </button>
-      <span class="dot" id="notifDot"></span>
-      <button id="btnNotifToggle">Notif AATAS: off</button>
+      <span class="dot aatas-control" id="notifDot"></span>
+      <button class="aatas-control" id="btnNotifToggle">Notif AATAS: off</button>
       <span class="dot" id="secretDot"></span>
       <span id="secretLabel">Belum masuk</span>
       <button id="btnChangeSecret">Akses</button>
@@ -391,20 +392,21 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
 
   <div class="tabs" role="tablist" aria-label="Menu Auto Entry Trader">
     <button type="button" class="tab active" id="tab-dash" role="tab" aria-controls="pane-dash" aria-selected="true" data-pane="dash">Dashboard</button>
-    <button type="button" class="tab" id="tab-charts" role="tab" aria-controls="pane-charts" aria-selected="false" tabindex="-1" data-pane="charts">Chart Posisi</button>
-    <button type="button" class="tab" id="tab-trigger" role="tab" aria-controls="pane-trigger" aria-selected="false" tabindex="-1" data-pane="trigger">Trigger Analisa</button>
-    <button type="button" class="tab" id="tab-override" role="tab" aria-controls="pane-override" aria-selected="false" tabindex="-1" data-pane="override">Setup Override</button>
-    <button type="button" class="tab" id="tab-review" role="tab" aria-controls="pane-review" aria-selected="false" tabindex="-1" data-pane="review">Position Review</button>
-    <button type="button" class="tab" id="tab-friday" role="tab" aria-controls="pane-friday" aria-selected="false" tabindex="-1" data-pane="friday">Friday Tighten</button>
+    <button type="button" class="tab aatas-control" id="tab-charts" role="tab" aria-controls="pane-charts" aria-selected="false" tabindex="-1" data-pane="charts">Chart Posisi</button>
+    <button type="button" class="tab aatas-control" id="tab-trigger" role="tab" aria-controls="pane-trigger" aria-selected="false" tabindex="-1" data-pane="trigger">Trigger Analisa</button>
+    <button type="button" class="tab aatas-control" id="tab-override" role="tab" aria-controls="pane-override" aria-selected="false" tabindex="-1" data-pane="override">Setup Override</button>
+    <button type="button" class="tab aatas-control" id="tab-review" role="tab" aria-controls="pane-review" aria-selected="false" tabindex="-1" data-pane="review">Position Review</button>
+    <button type="button" class="tab aatas-control" id="tab-friday" role="tab" aria-controls="pane-friday" aria-selected="false" tabindex="-1" data-pane="friday">Friday Tighten</button>
   </div>
 
   <!-- ── DASHBOARD ── -->
   <div class="pane active" id="pane-dash" role="tabpanel" aria-labelledby="tab-dash">
+    <p class="card" id="dashboardMode" role="status" hidden></p>
     <!-- Quick nav (2026-08-08, rapikan dashboard) — halaman ini 9 kartu ditumpuk,
          semua tetap ditampilkan penuh (tidak ada yang disembunyikan/dihapus), cuma
          dikasih jalan pintas lompat-ke-bagian supaya tidak perlu scroll manual terus. -->
     <div class="quicknav">
-      <a href="#card-saldo">Saldo DeepSeek</a>
+      <a class="aatas-control" href="#card-saldo">Saldo DeepSeek</a>
       <a href="#card-gate">Gate Plan U</a>
       <a href="#card-operation">Operasional &amp; Kebijakan</a>
       <a href="#card-global">Ringkasan Global</a>
@@ -422,7 +424,7 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
       <div class="grid" id="globalStats"><div class="empty">Belum dimuat — klik Refresh.</div></div>
     </div>
 
-    <div class="card" id="card-saldo">
+    <div class="card aatas-control" id="card-saldo">
       <div style="display:flex;justify-content:space-between;align-items:center;">
         <h2>Saldo DeepSeek (API resmi, berbayar)</h2>
         <button id="btnCheckBalance">Cek Saldo</button>
@@ -431,7 +433,7 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
       <div class="grid" id="balanceStats"><div class="empty">Belum dicek — klik "Cek Saldo".</div></div>
     </div>
 
-    <div class="card" id="card-ai-health">
+    <div class="card aatas-control" id="card-ai-health">
       <h2>Status AI AATAS</h2>
       <div id="aatasAiHealth"><div class="empty">Belum dimuat — klik Refresh.</div></div>
     </div>
@@ -664,7 +666,7 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
   }
   const NOTIF_LS = 'dm_dev_notif_subscribed';
   function refreshNotifStatus(on){
-    document.getElementById('notifDot').className = 'dot ' + (on ? 'ok' : 'bad');
+    document.getElementById('notifDot').className = 'dot aatas-control ' + (on ? 'ok' : 'bad');
     document.getElementById('btnNotifToggle').textContent = 'Notif AATAS: ' + (on ? 'on' : 'off');
   }
   async function enableNotif(){
@@ -765,6 +767,7 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
   document.getElementById('secretInput').addEventListener('keydown', e => { if (e.key === 'Enter') document.getElementById('secretSubmit').click(); });
   document.getElementById('btnChangeSecret').addEventListener('click', () => {
     setSecret('');
+    setAatasControls(false);
     refreshSecretStatus();
   });
   refreshSecretStatus();
@@ -772,6 +775,7 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
   // ── Tabs ──
   document.querySelectorAll('.tab').forEach(t => {
     t.addEventListener('click', () => {
+      if (t.classList.contains('aatas-control') && !document.body.classList.contains('aatas-active')) return;
       // Re-lock trigger manual setiap kali pindah tab (termasuk balik lagi ke tab ini) —
       // supaya "unlock" tidak nyangkut dari kunjungan sebelumnya lalu kepencet tanpa sadar.
       if (t.dataset.pane !== 'trigger') {
@@ -799,7 +803,7 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
 
   document.querySelector('.tabs').addEventListener('keydown', event => {
     if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
-    const tabs = [...document.querySelectorAll('.tab')];
+    const tabs = [...document.querySelectorAll('.tab')].filter(tab => tab.getClientRects().length);
     const index = tabs.indexOf(event.target);
     if (index < 0) return;
     event.preventDefault();
@@ -1544,12 +1548,31 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
     el.innerHTML = `<div class="grid">${statBlock('Status AI AATAS', 'PULIH', 'green')}${statBlock('Pulih pada', recovered)}</div>`;
   }
 
+  function setAatasControls(active){
+    document.body.classList.toggle('aatas-active', active);
+    if (!active && document.querySelector('.tab.active.aatas-control')) {
+      document.getElementById('tab-dash').click();
+    }
+  }
+
   async function loadDashboard(){
-    if (!getSecret()) return;
-    const { json } = await api('setup_stats', { query: { scope: 'auto' }, silent: true });
+    const secret = getSecret();
+    if (!secret) return;
+    const { status, json } = await api('setup_stats', { query: { scope: 'auto', source: 'dashboard' }, silent: true });
+    if (getSecret() !== secret) return;
+    const mode = document.getElementById('dashboardMode');
+    setAatasControls(json?.scope === 'auto' && json.paused === false);
+    mode.hidden = !json?.paused;
+    if (json?.paused) {
+      const latest = json.history_latest_at ? ` · Setup terakhir ${fmtTs(json.history_latest_at)}` : '';
+      mode.textContent = `Mode lihat saja · Operasional AATAS dijeda${latest}`;
+    }
     if (!json || json.scope !== 'auto') {
       document.getElementById('gateStats').innerHTML = '';
-      document.getElementById('globalStats').innerHTML = '<div class="empty">Secret salah atau tidak ada akses — server membalas payload publik biasa (byte-identical, sengaja tidak membocorkan scope).</div>';
+      const message = status === 401
+        ? 'Kunci akses administrator tidak valid.'
+        : 'Riwayat AATAS belum dapat dimuat. Klik Refresh untuk mencoba lagi.';
+      document.getElementById('globalStats').innerHTML = `<div class="empty">${message}</div>`;
       document.getElementById('mgmtStats').innerHTML = '';
       document.getElementById('gateGhostStats').innerHTML = '';
       document.getElementById('metaStats').innerHTML = '';

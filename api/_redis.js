@@ -3,7 +3,7 @@
 let originalUrl1 = null;
 let originalToken1 = null;
 
-function resolveRedisCredentials() {
+function resolveRedisCredentials(account = process.env.REDIS_ACTIVE_ACCOUNT || '2') {
   const url1 = originalUrl1 || process.env.UPSTASH_REDIS_REST_URL;
   const token1 = originalToken1 || process.env.UPSTASH_REDIS_REST_TOKEN;
   const url2 = process.env.UPSTASH_REDIS_REST_URL_2 || process.env.UPSTASH2_REDIS_REST_URL;
@@ -11,8 +11,7 @@ function resolveRedisCredentials() {
 
   // Saat pemulihan, akun 2 adalah sumber aktif. Jangan diam-diam kembali ke
   // akun 1 jika kredensial akun 2 tidak lengkap: itu dapat memecah data.
-  const active = (process.env.REDIS_ACTIVE_ACCOUNT || '2').trim();
-  if (active === '1') return { url: url1 || null, token: token1 || null, account: 1 };
+  if (String(account).trim() === '1') return { url: url1 || null, token: token1 || null, account: 1 };
   return { url: url2 || null, token: token2 || null, account: 2 };
 
 }

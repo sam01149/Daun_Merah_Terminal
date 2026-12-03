@@ -22,6 +22,7 @@ const { autoUpdateFundamentals, autoUpdateFundamentalsFromCalendar, _fetchCalend
 const { getLiveCbRates, mergeCbRate, CB_FALLBACK, RATES_CACHE_KEY, RATES_TTL_MS } = require('./_cb_rates');
 const { configureVapid, sendWebPush, subKey } = require('./_webpush');
 const { isCronCall: _isCronCallReq, isCronDedupFresh } = require('./_cron_dedup');
+const { resolveRedisCredentials } = require('./_redis');
 const marketHours = require('./_market_hours');
 const cb = require('./_circuit_breaker');
 const rateLimit = require('./_ratelimit');
@@ -145,6 +146,9 @@ module.exports = async function handler(req, res) {
   // Hanya request terautentikasi yang mendapat status pause agar scope developer
   // tidak bocor. Dibuka kembali hanya setelah perbaikan dan verifikasi kuota.
   const aatasPaused = process.env.AATAS_PAUSED !== '0';
+  if (action === 'setup_stats' && req.query.scope === 'auto' && req.query.source === 'dashboard') {
+    return autoDashboardStatsHandler(req, res, aatasPaused);
+  }
   const autoAnalyze = action === 'ohlcv_analyze' && (req.query.auto === '1' || req.body?.auto === 1 || req.body?.auto === true);
   const autoAction = (action === 'setup_stats' && req.query.scope === 'auto') || autoAnalyze ||
     ['position_review', 'friday_tighten', 'setup_log_archive'].includes(action);
@@ -203,13 +207,17 @@ async function redisCmd(...args) {
   const REDIS_URL   = process.env.UPSTASH_REDIS_REST_URL;
   const REDIS_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN;
   if (!REDIS_URL || !REDIS_TOKEN) return null;
-  const r = await fetch(REDIS_URL, {
+  return (await redisRequest(REDIS_URL, REDIS_TOKEN, args)).result;
+}
+
+async function redisRequest(url, token, args) {
+  const r = await fetch(url, {
     method: 'POST',
-    headers: { 'Authorization': `Bearer ${REDIS_TOKEN}`, 'Content-Type': 'application/json' },
+    headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(args),
     signal: AbortSignal.timeout(5000),
   });
-  return (await r.json()).result;
+  return r.json();
 }
 
 // Upstash REST /multi-exec menjalankan seluruh command sebagai satu transaksi.
@@ -4558,9 +4566,9 @@ function _omitManagement(stats) {
 // PLAN U-7: ringkasan consistency_log:v1 (uji konsistensi LLM 3x/hari, U-3) untuk
 // payload developer scope=auto. List Redis (LPUSH+LTRIM cap 60 di daemon) — dibaca
 // penuh di sini (bukan endpoint publik/sering-dipanggil, hemat Redis tidak kritis).
-async function _consistencySummary() {
+async function _consistencySummary(read = redisCmd) {
   try {
-    const raw = await redisCmd('LRANGE', 'consistency_log:v1', '0', '-1');
+    const raw = await read('LRANGE', 'consistency_log:v1', '0', '-1');
     const entries = Array.isArray(raw)
       ? raw.map(s => { try { return JSON.parse(s); } catch (e) { return null; } }).filter(Boolean)
       : [];
@@ -4597,9 +4605,9 @@ async function _consistencySummary() {
 // ini mengukur seberapa cepat pipeline data kalender mendapat angka rilis aktual —
 // murni infrastruktur, tidak ada hubungannya dengan cara AI mengambil keputusan.
 // Membuangnya cuma akan menghapus data infra yang masih berlaku tanpa alasan.
-async function _pipelineLatencySummary() {
+async function _pipelineLatencySummary(read = redisCmd) {
   try {
-    const raw = await redisCmd('LRANGE', 'calendar_actual_latency_log:v1', '0', '-1');
+    const raw = await read('LRANGE', 'calendar_actual_latency_log:v1', '0', '-1');
     const entries = Array.isArray(raw)
       ? raw.map(s => { try { return JSON.parse(s); } catch (e) { return null; } }).filter(Boolean)
       : [];
@@ -4717,8 +4725,8 @@ async function _fetchCandlesInto(symbols, candlesBySymbol) {
 // selalu diproses penuh. Window (3 menit) SENGAJA lebih pendek dari interval
 // cron (5 menit) — pola sama `OHLCV_SYNC_DEDUP_WINDOW_MS`, supaya tiap siklus
 // tetap dapat 1x evaluasi penuh, cuma pemicu KEDUA yang datang belakangan
-// (dobel identik) yang di-skip. Dev console (dev-auto-entry.html) tidak pernah
-// kirim `source=cron5` — refresh manual tetap selalu full evaluasi seperti biasa.
+// (dobel identik) yang di-skip. Dev console memakai `source=dashboard` untuk
+// membaca riwayat tanpa evaluasi.
 const SETUP_STATS_CRON5_DEDUP_WINDOW_MS = 3 * 60 * 1000;
 const SETUP_STATS_LAST_RUN_KEY = 'setup_stats_auto:last_run_at';
 
@@ -4730,6 +4738,55 @@ async function _cheapAutoScopeStats() {
     scope: 'auto', ..._statsPayloadFromLog(logFallback),
     consistency: await _consistencySummary(), pipeline_latency: await _pipelineLatencySummary(),
   };
+}
+
+async function readAutoDashboardHistory({ url, token }) {
+  async function read(...args) {
+    if (!url || !token) throw new Error('Redis tidak dikonfigurasi');
+    const reply = await redisRequest(url, token, args);
+    if (reply.error || reply.result === undefined) throw new Error('Redis tidak dapat dibaca');
+    return reply.result;
+  }
+  const raw = await read('GET', AUTO_SETUP_LOG_KEY);
+  const log = raw === null ? [] : JSON.parse(raw);
+  if (!Array.isArray(log)) throw new Error('Format riwayat tidak valid');
+  const latest = log.reduce((ts, row) => Number.isFinite(row?.ts) ? Math.max(ts, row.ts) : ts, 0);
+  return { read, log, latest };
+}
+
+async function autoDashboardStatsHandler(req, res, paused) {
+  res.setHeader('Cache-Control', 'private, no-store');
+  const secret = process.env.CRON_SECRET;
+  if (!secret || !['x-admin-secret', 'x-cron-secret'].some(header => safeEqual(req.headers[header] || '', secret))) {
+    return res.status(401).json({ error: 'Akses dashboard AATAS ditolak' });
+  }
+  if (req.method !== 'GET') {
+    res.setHeader('Allow', 'GET');
+    return res.status(405).json({ error: 'GET only' });
+  }
+
+  try {
+    const active = resolveRedisCredentials();
+    const sources = [active];
+    // Migrasi Redis meninggalkan riwayat yang lebih baru di akun 1. Saat jeda,
+    // tampilkan satu riwayat utuh dari sumber dengan setup terbaru.
+    if (paused && active.account === 2) sources.push(resolveRedisCredentials(1));
+    const results = await Promise.allSettled(sources.map(readAutoDashboardHistory));
+    const histories = results.filter(result => result.status === 'fulfilled').map(result => result.value);
+    const history = histories.reduce((best, item) => !best || item.latest > best.latest ? item : best, null);
+    if (!history) throw new Error('Riwayat tidak tersedia');
+    const [consistency, pipeline_latency, ai_health] = await Promise.all([
+      _consistencySummary(history.read),
+      _pipelineLatencySummary(history.read),
+      paused ? null : _getAatasAiHealth(),
+    ]);
+    return res.status(200).json({
+      scope: 'auto', paused, ..._statsPayloadFromLog(history.log),
+      history_latest_at: history.latest || null, consistency, pipeline_latency, ai_health,
+    });
+  } catch {
+    return res.status(503).json({ error: 'Riwayat AATAS sementara tidak dapat dibaca', paused });
+  }
 }
 
 async function _buildAutoScopeStats() {
@@ -5021,6 +5078,9 @@ async function setupOverrideHandler(req, res) {
     let parsed;
     try { parsed = JSON.parse(body); } catch (e) { return res.status(400).json({ error: 'Invalid JSON' }); }
 
+    if (parsed?.scope === 'auto' && process.env.AATAS_PAUSED !== '0') {
+      return res.status(503).json({ error: 'Operasional AATAS dijeda', paused: true });
+    }
     const { id } = parsed || {};
     const lossLabel = parsed?.loss_label ?? null;
     const labelReason = parsed?.label_reason;
