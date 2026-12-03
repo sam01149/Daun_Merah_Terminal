@@ -446,6 +446,16 @@ Pencarian metadata dilakukan langsung melalui Scopus API proyek: 145 hasil Trend
 
 **Implikasi untuk Daun Merah.** Literatur mendukung **adanya** efek level dan mendukung gagasan bahwa banyak sumber yang setuju lebih baik daripada satu sumber — itu dasar paling dekat untuk fitur zona konfluensi. Yang tidak didukung literatur: bobot spesifik proyek (toleransi `0,35x ATR`, tambahan `+0,25` per sentuhan, expiry `0,5`, batas 3 zona) dan klaim bahwa zona berskor lebih tinggi lebih sering ditahan. Backtest internal sendiri belum menemukan beda signifikan (permutation p=1,000; Wilcoxon p=0,891 pada 2026-07-22), dengan n kontrol hanya 7 sentuh. Karena itu hasil literature ini dipakai sebagai alasan fitur **ada**, bukan sebagai bukti bobotnya benar. Catatan audit: `daun_merah_riset.md` entri 1 Desember 2026.
 
+## 22. Pembacaan nada kebijakan moneter dan reaksi FX
+
+| Paper | Tipe | Temuan inti |
+|---|---|---|
+| [Xu dan Vilán (2026), *Assessing Monetary Policy Globally*, FEDS Notes](https://www.federalreserve.gov/econres/notes/feds-notes/assessing-monetary-policy-globally-evidence-from-llms-and-semi-structural-models-20261009.html) | Method | Korpus pidato BIS 1996–2025 yang sama menghasilkan korelasi global 0,49 ketika dinilai dengan kamus bidang moneter dan Claude Haiku 4.5. Pergeseran nada kadang mendahului perubahan sikap yang tersirat dari data ekonomi. |
+| [Rutkowska dan Szyszko (2024), *Dictionary-based sentiment analysis of monetary policy communication*, Quality & Quantity 58, 5421–5444](https://link.springer.com/article/10.1007/s11135-024-01896-9) | Method | Empat kamus dibandingkan. Pilihan kamus dan konteks ekonomi perlu diuji karena pembacaan dapat berubah menurut teks acuan dan negara. |
+| [Acosta, Ajello, Bauer, Loria dan Miranda-Agrippino (2025, revisi 2026), *Financial Market Effects of FOMC Communication*, FRBSF WP 2025-30](https://www.frbsf.org/research-and-insights/publications/working-papers/2025/12/financial-market-effects-of-fomc-communication-evidence-from-a-new-event-study-database/) | Application | Dataset USMPD mencatat perubahan harga dan ekspektasi bunga pada jendela pernyataan, konferensi pers, gabungan keduanya, dan risalah. Penulis menemukan konferensi pers merupakan sumber penting berita kebijakan dalam sampel modernnya. |
+
+**Implikasi untuk Daun Merah.** Bandingkan kamus frasa dan AI memakai dokumen sama serta contoh yang menguji negasi, syarat dan atribusi. Pisahkan akurasi membaca nada dari nilai tambah terhadap konsensus. Uji reaksi kurs dan ekspektasi suku bunga pada jendela yang sama, dengan identitas serta waktu sumber tercatat.
+
 ## Cara pakai file ini
 
 Sebelum memulai riset/fitur makro baru di Daun Merah:
