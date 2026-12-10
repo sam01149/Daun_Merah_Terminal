@@ -1,0 +1,637 @@
+#!/usr/bin/env node
+'use strict';
+/*
+ * PLAN AJ — replay lokal Momentum AATAS vs Entry_Trade.
+ *
+ * Baca-saja. Tidak menyentuh Redis, tidak memanggil AI, tidak menulis log
+ * produksi, tidak membuka jeda, tidak mengirim order. Semua input berasal dari
+ * cache lokal: candle H1 Dukascopy (`.cache/quiet-anchor/h1`) dan rilis makro
+ * bernomor waktu (`.cache/macro-foundation-v2/normalized.json`).
+ *
+ * Aturan dibekukan di CONFIG di bawah. Lihat laporan untuk batas metode.
+ */
+const fs = require('node:fs');
+const path = require('node:path');
+const zlib = require('node:zlib');
+const { ema, atr, resampleCandles } = require('../api/_prime_execution');
+const { structure, sessionAllowed } = require('../api/_aatas_operational_entry');
+const { stableHash } = require('../api/_aatas_evidence');
+
+const ROOT = path.resolve(__dirname, '..');
+const H1_DIR = path.join(ROOT, '.cache', 'quiet-anchor', 'h1');
+const MACRO_FILE = path.join(ROOT, '.cache', 'macro-foundation-v2', 'normalized.json');
+const OUT_DIR = path.join(ROOT, '.cache', 'aatas-entry-trade-momentum', process.env.AJ_TAG || '');
+
+const PAIRS = [
+  'AUDCAD', 'AUDCHF', 'AUDJPY', 'AUDNZD', 'AUDUSD',
+  'CADCHF', 'CADJPY', 'CHFJPY',
+  'EURAUD', 'EURCAD', 'EURCHF', 'EURGBP', 'EURJPY', 'EURNZD', 'EURUSD',
+  'GBPAUD', 'GBPCAD', 'GBPCHF', 'GBPJPY', 'GBPNZD', 'GBPUSD',
+  'NZDCAD', 'NZDCHF', 'NZDJPY', 'NZDUSD',
+  'USDCAD', 'USDCHF', 'USDJPY',
+];
+// Spread retail tipikal dalam satuan harga. BUKAN hasil ukur tick; laporan
+// menyatakan ini estimasi dan menguji sensitivitas 2x.
+const SPREAD = {
+  AUDCAD: 0.00030, AUDCHF: 0.00030, AUDJPY: 0.021, AUDNZD: 0.00030, AUDUSD: 0.00014,
+  CADCHF: 0.00030, CADJPY: 0.021, CHFJPY: 0.030,
+  EURAUD: 0.00030, EURCAD: 0.00030, EURCHF: 0.00026, EURGBP: 0.00020, EURJPY: 0.018,
+  EURNZD: 0.00035, EURUSD: 0.00012,
+  GBPAUD: 0.00045, GBPCAD: 0.00045, GBPCHF: 0.00040, GBPJPY: 0.030, GBPNZD: 0.00050,
+  GBPUSD: 0.00016,
+  NZDCAD: 0.00032, NZDCHF: 0.00032, NZDJPY: 0.022, NZDUSD: 0.00018,
+  USDCAD: 0.00018, USDCHF: 0.00016, USDJPY: 0.014,
+};
+
+const CONFIG = Object.freeze({
+  version: 1,
+  strategy_a: 'aatas_rejection_h1_v1_momentum',
+  strategy_b: 'entry_trade_momentum_same_exit',
+  strategy_c: 'entry_trade_momentum_1atr_2atr',
+  period_start: process.env.AJ_START || '2025-01-01',
+  data_end: null, // diisi dari candle terakhir
+  load_from: '2024-01-01', // warm-up EMA200 D1 (~200 hari bursa)
+  macro_from: '2024-06-01',
+  cutoffs: ['08:00 Europe/London', '08:00 America/New_York'],
+  macro_pillar_weights: { growth: 0.6, inflation: 0.4 },
+  macro_min_history: 8,
+  macro_z_clip: 2,
+  macro_fresh_days: 150,
+  macro_diff_threshold: Number(process.env.AJ_DIFF || 0.20),
+  level_swing_window_h1: 60,
+  level_max_distance_atr: 3,
+  stop_buffer_atr: 0.25,
+  target_r: 2,
+  body_min_atr: 0.5,
+  body_max_atr: 1,
+  horizon_days: 7.5,
+  min_rr: 2,
+  max_pairs_per_currency: 2,
+  spread_multiplier: 1,
+  stop_basis: 'trigger_wick_plus_0.25ATR6_target_structural_at_least_2R',
+});
+
+// ── util ─────────────────────────────────────────────────────────────────────
+const MS_H = 3600000;
+const num = value => (Number.isFinite(Number(value)) ? Number(value) : null);
+
+function readH1(pair) {
+  const files = fs.readdirSync(H1_DIR).filter(name => name.startsWith(`${pair}-`) && name.endsWith('.csv.gz'));
+  const byT = new Map();
+  for (const name of files) {
+    const text = zlib.gunzipSync(fs.readFileSync(path.join(H1_DIR, name))).toString('utf8');
+    for (const line of text.split(/\r?\n/)) {
+      if (!line) continue;
+      const [iso, o, h, l, c] = line.split(',');
+      const t = Math.floor(Date.parse(iso) / 1000);
+      if (!Number.isFinite(t)) continue;
+      if (new Date(t * 1000).toISOString().slice(0, 10) < CONFIG.load_from) continue;
+      const candle = { t, o: Number(o), h: Number(h), l: Number(l), c: Number(c) };
+      if (![candle.o, candle.h, candle.l, candle.c].every(Number.isFinite)) continue;
+      byT.set(t, candle);
+    }
+  }
+  return [...byT.values()].sort((a, b) => a.t - b.t);
+}
+
+function lastIndexAtOrBefore(candles, nowMs, seconds) {
+  let low = 0, high = candles.length - 1, found = -1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if ((candles[mid].t + seconds) * 1000 <= nowMs) { found = mid; low = mid + 1; } else high = mid - 1;
+  }
+  return found;
+}
+
+function closedBefore(candles, nowMs) {
+  const i = lastIndexAtOrBefore(candles, nowMs, 3600);
+  return i < 0 ? [] : candles.slice(0, i + 1);
+}
+
+function sixHourBuckets(h1) {
+  const out = [];
+  const groups = new Map();
+  for (const c of h1) {
+    const bucket = Math.floor(c.t / 21600) * 21600;
+    if (!groups.has(bucket)) groups.set(bucket, []);
+    groups.get(bucket).push(c);
+  }
+  for (const [t, group] of groups) {
+    if (group.length !== 6) continue;
+    let ok = true;
+    for (let i = 0; i < 6; i += 1) if (group[i].t !== t + i * 3600) ok = false;
+    if (!ok) continue;
+    out.push({
+      t,
+      o: group[0].o,
+      h: Math.max(...group.map(c => c.h)),
+      l: Math.min(...group.map(c => c.l)),
+      c: group[5].c,
+    });
+  }
+  return out.sort((a, b) => a.t - b.t);
+}
+
+function atrAsOf(h6, endSec) {
+  const rows = h6.filter(c => c.t + 21600 <= endSec);
+  if (rows.length < 15) return null;
+  const value = atr(rows, 14);
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function isWeekday(ms) {
+  const day = new Date(ms).getUTCDay();
+  return day !== 0 && day !== 6;
+}
+
+function tzHour(ms, zone) {
+  return Number(new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', hourCycle: 'h23' }).format(new Date(ms)));
+}
+
+function cutoffTimes(allH1, fromIso, toIso) {
+  const zones = ['Europe/London', 'America/New_York'];
+  const start = Date.parse(`${fromIso}T00:00:00Z`);
+  const end = Date.parse(`${toIso}T00:00:00Z`);
+  const times = [];
+  for (let ms = start; ms <= end; ms += MS_H) {
+    if (!isWeekday(ms)) continue;
+    for (const zone of zones) {
+      if (tzHour(ms, zone) !== 8) continue;
+      // Cutoff 08:00 lokal; zane dipakai untuk jejak, bukan aturan fill.
+      times.push({ t: ms, zone });
+    }
+  }
+  const unique = [...new Map(times.map(x => [x.t, x])).values()].sort((a, b) => a.t - b.t);
+  // Butuh minimal 1 candle H1 tertutup sebelum cutoff dan ATR 6H (90 bar).
+  return unique.filter(x => lastIndexAtOrBefore(allH1, x.t, 3600) >= 100);
+}
+
+// ── makro ────────────────────────────────────────────────────────────────────
+function loadMacro() {
+  const rows = JSON.parse(fs.readFileSync(MACRO_FILE, 'utf8'));
+  const byCurrency = new Map();
+  for (const row of rows) {
+    if (!row || !row.currency || !row.series) continue;
+    if (!Number.isFinite(Number(row.time_ms))) continue;
+    if (row.actual == null) continue;
+    const list = byCurrency.get(row.currency) || [];
+    list.push({
+      currency: row.currency,
+      series: row.series,
+      pillar: row.pillar,
+      inverse: Boolean(row.inverse),
+      time_ms: Number(row.time_ms),
+      actual: Number(row.actual),
+      forecast: num(row.forecast),
+      previous: num(row.previous),
+    });
+    byCurrency.set(row.currency, list);
+  }
+  for (const list of byCurrency.values()) list.sort((a, b) => a.time_ms - b.time_ms || a.series.localeCompare(b.series));
+  return byCurrency;
+}
+
+function zscore(history, value) {
+  if (!history.length || !Number.isFinite(value)) return null;
+  const mean = history.reduce((s, n) => s + n, 0) / history.length;
+  const variance = history.reduce((s, n) => s + (n - mean) ** 2, 0) / history.length;
+  const sd = Math.sqrt(variance);
+  if (!(sd > 1e-9)) return null;
+  return Math.max(-CONFIG.macro_z_clip, Math.min(CONFIG.macro_z_clip, (value - mean) / sd));
+}
+
+function macroScoreAt(byCurrency, nowMs) {
+  const scores = {};
+  const detail = {};
+  for (const [currency, list] of byCurrency) {
+    const known = list.filter(r => r.time_ms <= nowMs);
+    const latest = new Map();
+    for (const r of known) latest.set(r.series, r);
+    const byPillar = { growth: [], inflation: [] };
+    let usable = 0, stale = 0, fewHistory = 0;
+    for (const [series, row] of latest) {
+      if (nowMs - row.time_ms > CONFIG.macro_fresh_days * 86400000) { stale += 1; continue; }
+      const past = known.filter(r => r.series === series && r.time_ms < row.time_ms);
+      if (past.length < CONFIG.macro_min_history) { fewHistory += 1; continue; }
+      const sParts = [];
+      if (row.forecast != null) {
+        const z = zscore(past.map(r => r.actual - r.forecast).filter(Number.isFinite), row.actual - row.forecast);
+        if (z != null) sParts.push(z);
+      }
+      if (row.previous != null) {
+        const z = zscore(past.map(r => r.actual - r.previous).filter(Number.isFinite), row.actual - row.previous);
+        if (z != null) sParts.push(z);
+      }
+      if (!sParts.length) continue;
+      let value = sParts.reduce((s, n) => s + n, 0) / sParts.length;
+      if (row.inverse) value = -value;
+      const pillar = row.pillar === 'inflation' ? 'inflation' : 'growth';
+      byPillar[pillar].push(value);
+      usable += 1;
+    }
+    const mean = arr => (arr.length ? arr.reduce((s, n) => s + n, 0) / arr.length : null);
+    const g = mean(byPillar.growth), i = mean(byPillar.inflation);
+    let score = null;
+    if (g != null && i != null) score = CONFIG.macro_pillar_weights.growth * g + CONFIG.macro_pillar_weights.inflation * i;
+    else if (g != null || i != null) score = g ?? i;
+    scores[currency] = score;
+    detail[currency] = { usable, stale, few_history: fewHistory, series_seen: latest.size, growth: g, inflation: i };
+  }
+  return { scores, detail };
+}
+
+// ── level dan pemicu ─────────────────────────────────────────────────────────
+function swingLevels(h1, windowBars) {
+  const rows = h1.slice(-windowBars);
+  const highs = [], lows = [];
+  for (let i = 2; i < rows.length - 2; i += 1) {
+    const w = rows.slice(i - 2, i + 3);
+    if (w.every((b, j) => j === 2 || rows[i].h > b.h)) highs.push({ t: rows[i].t, price: rows[i].h });
+    if (w.every((b, j) => j === 2 || rows[i].l < b.l)) lows.push({ t: rows[i].t, price: rows[i].l });
+  }
+  return { highs, lows };
+}
+
+// Level pembanding: support/resistance struktural H1 (fractal 2/2). Stop di
+// belakang level, target di level struktural berlawanan. Ini menggantikan level
+// pilihan AI produksi dengan aturan deterministik yang sama untuk kedua lengan.
+function pickLevel(h1, bias, nowClose, a) {
+  const { highs, lows } = swingLevels(h1, CONFIG.level_swing_window_h1);
+  const supports = lows.filter(l => l.price < nowClose);
+  const resistances = highs.filter(hh => hh.price > nowClose);
+  if (!supports.length || !resistances.length) return { error: bias === 'bullish' ? (supports.length ? 'no_target_above' : 'no_support_below') : (resistances.length ? 'no_target_below' : 'no_resistance_above') };
+  const level = bias === 'bullish' ? supports[supports.length - 1] : resistances[resistances.length - 1];
+  // Target = struktur terjauh searah di window (measured move), bukan resistance
+  // terdekat; plan AATAS tersimpan memang menaruh rr median 2,75.
+  const target = bias === 'bullish'
+    ? resistances.reduce((m, r) => (r.price > m.price ? r : m), resistances[0])
+    : supports.reduce((m, s) => (s.price < m.price ? s : m), supports[0]);
+  if (Math.abs(nowClose - level.price) > CONFIG.level_max_distance_atr * a) return { error: 'level_too_far' };
+  const zone = { low: level.price - 0.1 * a, high: level.price + 0.1 * a };
+  // Target struktural berlawanan dipakai apa adanya; stop ditentukan dari wick
+  // pemicu saat trigger (lihat scanTrigger). Gate ruang 2R diperiksa di fill.
+  return { level: level.price, level_t: level.t, target_t: target.t, zone, structural_target: target.price, planned_entry: level.price };
+}
+
+function buildPlan({ pair, cutoff, bias, candles, h6, h4, d1, macro, selection }) {
+  const nowMs = cutoff.t;
+  const h1Closed = closedBefore(candles, nowMs);
+  const plan = {
+    pair, cutoff_t: Math.floor(cutoff.t / 1000), session: cutoff.zone, bias, macro_score_diff: selection.diff,
+    macro_selected: selection.selected, reasons: [], environment: null, atr6_at_cutoff: null,
+  };
+  if (!h1Closed.length) { plan.reasons.push('no_candles'); return plan; }
+  if (nowMs - (h1Closed.at(-1).t + 3600) * 1000 > 3 * MS_H) { plan.reasons.push('h1_stale'); return plan; }
+  const a = atrAsOf(h6, h1Closed.at(-1).t + 3600);
+  if (!a) { plan.reasons.push('atr6h_missing'); plan.environment = 'unknown'; return plan; }
+  plan.atr6_at_cutoff = a;
+
+  const i4 = lastIndexAtOrBefore(h4, nowMs, 14400);
+  const i1 = lastIndexAtOrBefore(d1, nowMs, 86400);
+  const h4Closed = i4 < 0 ? [] : h4.slice(0, i4 + 1);
+  const d1Closed = i1 < 0 ? [] : d1.slice(0, i1 + 1);
+  plan.coverage = { h1: h1Closed.length, h4: h4Closed.length, d1: d1Closed.length };
+  if (h4Closed.length < 100 || d1Closed.length < 200) { plan.reasons.push('warmup_missing'); plan.environment = 'unknown'; return plan; }
+  if (nowMs - (h4Closed.at(-1).t + 14400) * 1000 > 24 * MS_H) { plan.reasons.push('h4_stale'); plan.environment = 'unknown'; return plan; }
+  if (nowMs - (d1Closed.at(-1).t + 86400) * 1000 > 4 * 86400000) { plan.reasons.push('d1_stale'); plan.environment = 'unknown'; return plan; }
+
+  const swingStructure = structure(h4Closed, bias);
+  if (swingStructure === 'opposing') {
+    plan.environment = 'opposing';
+    plan.reasons.push('h4_swings_and_bos_oppose_bias');
+    return plan;
+  }
+  const fast = ema(h4Closed.map(c => c.c), 21);
+  const slow = ema(h4Closed.map(c => c.c), 100);
+  const daily = ema(d1Closed.map(c => c.c), 200);
+  const direction = d1Closed.at(-1).c > daily && fast > slow ? 'bullish'
+    : d1Closed.at(-1).c < daily && fast < slow ? 'bearish' : null;
+  plan.ema_gap_atr = fast != null && slow != null ? Math.abs(fast - slow) / a : null;
+  if (!direction || !(Math.abs(fast - slow) > a)) {
+    plan.environment = direction ? 'trend_gap_below_1atr' : 'transition';
+    plan.reasons.push(direction ? 'ema_gap_not_above_1atr' : 'daily_h4_direction_unclear');
+    return plan;
+  }
+  plan.environment = direction === bias ? 'trend' : 'opposing';
+  if (direction !== bias) plan.reasons.push('environment_opposes_bias');
+
+  const level = pickLevel(h1Closed, bias, h1Closed.at(-1).c, a);
+  if (level.error) { plan.reasons.push(level.error); return plan; }
+  Object.assign(plan, {
+    zone: level.zone, planned_entry: level.planned_entry, structural_target: level.structural_target,
+    level_t: level.level_t, target_t: level.target_t,
+  });
+  return plan;
+}
+
+const TRIGGER_STATS = { touched: 0, session: 0, rejected: 0, body: 0, next: 0, wick: 0, rr: 0, fired: 0, body_ratios: [] };
+
+function scanTrigger(plan, candles, h6) {
+  const sign = plan.bias === 'bullish' ? 1 : -1;
+  const start = plan.cutoff_t;
+  const horizon = plan.cutoff_t + CONFIG.horizon_days * 86400;
+  const fromIdx = lastIndexAtOrBefore(candles, start * 1000, 3600) + 1;
+  const toIdx = lastIndexAtOrBefore(candles, horizon * 1000, 3600);
+  const bars = toIdx < fromIdx ? [] : candles.slice(fromIdx, toIdx + 1);
+  if (!bars.length) return { status: 'no_candles', reason: 'missing_coverage' };
+  if (bars[0].t - start > 2 * MS_H) return { status: 'aborted', reason: 'initial_gap_candle_coverage' };
+  let previous = null;
+  for (const bar of bars) {
+    const barEnd = bar.t + 3600;
+    if (previous && bar.t - previous.t > 2 * MS_H) return { status: 'aborted', reason: 'intraday_candle_gap' };
+    previous = bar;
+    const touch = bar.l <= plan.zone.high && bar.h >= plan.zone.low;
+    if (!touch) continue;
+    TRIGGER_STATS.touched += 1;
+    if (!sessionAllowed(bar.t) || !sessionAllowed(bar.t + 3600)) continue;
+    TRIGGER_STATS.session += 1;
+    const a = atrAsOf(h6, barEnd);
+    if (!a) return { status: 'aborted', reason: 'atr6h_missing_at_trigger' };
+    const body = Math.abs(bar.c - bar.o);
+    const rejected = sign === 1
+      ? bar.o > plan.zone.high && bar.c > plan.zone.high && bar.c > bar.o
+      : bar.o < plan.zone.low && bar.c < plan.zone.low && bar.c < bar.o;
+    if (!rejected) continue;
+    TRIGGER_STATS.rejected += 1;
+    TRIGGER_STATS.body_ratios.push(Math.round((body / a) * 100) / 100);
+    if (body < CONFIG.body_min_atr * a - 1e-12 || body > CONFIG.body_max_atr * a + 1e-12) continue;
+    TRIGGER_STATS.body += 1;
+    const next = candles.find(c => c.t === bar.t + 3600);
+    if (!next) continue;
+    TRIGGER_STATS.next += 1;
+    const fill = next.o;
+    // Stop struktural: 0,25 ATR6 di belakang wick pemicu (kontrak A/B).
+    const sl = sign === 1 ? bar.l - 0.25 * a : bar.h + 0.25 * a;
+    const risk = sign * (fill - sl);
+    const tp = plan.structural_target;
+    const reward = sign * (tp - fill);
+    if (!(risk > 0)) continue;
+    TRIGGER_STATS.wick += 1;
+    if (!(reward > 0) || reward / risk < CONFIG.min_rr - 1e-9) continue;
+    TRIGGER_STATS.rr += 1;
+    TRIGGER_STATS.fired += 1;
+    return {
+      status: 'trigger', bar_t: bar.t, filled_t: next.t, fill, atr6: a,
+      trigger_low: bar.l, trigger_high: bar.h,
+      sl, tp, rr: reward / risk,
+    };
+  }
+  return { status: 'no_trigger', reason: 'no_qualified_trigger_in_horizon' };
+}
+
+function simulateOutcome(bias, fill, sl, tp, candles, filledT) {
+  const sign = bias === 'bullish' ? 1 : -1;
+  const risk = Math.abs(fill - sl);
+  for (const bar of candles) {
+    if (bar.t < filledT) continue;
+    const hitSl = sign === 1 ? bar.l <= sl : bar.h >= sl;
+    const hitTp = sign === 1 ? bar.h >= tp : bar.l <= tp;
+    if (hitSl && hitTp) return { status: 'ambiguous', closed_t: bar.t, risk };
+    if (hitSl) return { status: 'sl', closed_t: bar.t, risk, gross_r: -1 };
+    if (hitTp) return { status: 'tp', closed_t: bar.t, risk, gross_r: Math.abs(tp - fill) / risk };
+  }
+  return { status: 'open', closed_t: null, risk };
+}
+
+// ── portofolio ───────────────────────────────────────────────────────────────
+function allocate(triggers) {
+  const sorted = [...triggers].sort((a, b) => a.filled_t - b.filled_t || a.pair.localeCompare(b.pair));
+  const open = [];
+  const kept = [];
+  for (const t of sorted) {
+    const legs = [t.pair.slice(0, 3), t.pair.slice(3, 6)];
+    const now = t.filled_t;
+    for (let i = open.length - 1; i >= 0; i -= 1) {
+      const pos = open[i];
+      if (pos.closed_t == null || pos.closed_t <= now) open.splice(i, 1);
+    }
+    const blocked = legs.some(leg => open.filter(p => p.legs.includes(leg)).length >= CONFIG.max_pairs_per_currency);
+    if (blocked) { t.blocked_by_exposure = true; continue; }
+    open.push({ legs, closed_t: t.closed_t });
+    kept.push(t);
+  }
+  return kept;
+}
+
+// ── agregasi ─────────────────────────────────────────────────────────────────
+function summarize(arm) {
+  const triggered = arm.plans.filter(p => p.trigger);
+  const kept = arm.trades;
+  const closed = kept.filter(t => t.status === 'tp' || t.status === 'sl');
+  const withCost = closed.map(t => ({ ...t, net_r: t.gross_r - t.cost_r, net_r_double: t.gross_r - 2 * t.cost_r }));
+  const sum = list => list.reduce((s, t) => s + t.net_r, 0);
+  const wins = withCost.filter(t => t.net_r > 0), losses = withCost.filter(t => t.net_r <= 0);
+  const grossWin = wins.reduce((s, t) => s + t.net_r, 0);
+  const grossLoss = Math.abs(losses.reduce((s, t) => s + t.net_r, 0));
+  let running = 0, peak = 0, dd = 0;
+  for (const t of [...withCost].sort((a, b) => a.closed_t - b.closed_t)) {
+    running += t.net_r; peak = Math.max(peak, running); dd = Math.min(dd, running - peak);
+  }
+  const best = withCost.reduce((m, t) => Math.max(m, t.net_r), 0);
+  const reasons = {};
+  for (const p of arm.plans) for (const r of p.reasons) reasons[r] = (reasons[r] || 0) + 1;
+  return {
+    decisions: arm.plans.length,
+    eligible: arm.plans.filter(p => p.environment === 'trend' && (!arm.requiresMacroSelection || p.macro_selected)).length,
+    environment: arm.plans.reduce((acc, p) => { acc[p.environment || 'none'] = (acc[p.environment || 'none'] || 0) + 1; return acc; }, {}),
+    reason_tally: reasons,
+    triggers: triggered.length,
+    filled: kept.length,
+    blocked_by_exposure: triggered.filter(p => p.trigger.blocked_by_exposure).length,
+    no_trigger: arm.plans.filter(p => p.trigger?.status === 'no_trigger').length,
+    aborted: arm.plans.filter(p => p.trigger?.status === 'aborted').length,
+    closed: closed.length,
+    tp: closed.filter(t => t.status === 'tp').length,
+    sl: closed.filter(t => t.status === 'sl').length,
+    ambiguous: kept.filter(t => t.status === 'ambiguous').length,
+    still_open: kept.filter(t => t.status === 'open').length,
+    win_rate: closed.length ? closed.filter(t => t.status === 'tp').length / closed.length : null,
+    mean_net_r_per_closed: withCost.length ? sum(withCost) / withCost.length : null,
+    mean_net_r_per_eligible: arm.plans.filter(p => p.environment === 'trend' && (!arm.requiresMacroSelection || p.macro_selected)).length
+      ? sum(withCost) / arm.plans.filter(p => p.environment === 'trend' && (!arm.requiresMacroSelection || p.macro_selected)).length : null,
+    total_net_r: withCost.length ? sum(withCost) : null,
+    total_net_r_double_cost: withCost.length ? withCost.reduce((s, t) => s + t.net_r_double, 0) : null,
+    profit_factor: grossLoss > 0 ? grossWin / grossLoss : null,
+    max_drawdown_r_closed_order: withCost.length ? dd : null,
+    top_winner_share_of_gross_win: grossWin > 0 ? best / grossWin : null,
+    mean_cost_r: withCost.length ? withCost.reduce((s, t) => s + t.cost_r, 0) / withCost.length : null,
+  };
+}
+
+// ── main ─────────────────────────────────────────────────────────────────────
+function main() {
+  fs.mkdirSync(OUT_DIR, { recursive: true });
+  const started = Date.now();
+  const macroByCurrency = loadMacro();
+  const data = new Map();
+  const coverage = [];
+  for (const pair of PAIRS) {
+    const h1 = readH1(pair);
+    const h4 = resampleCandles(h1, 4);
+    const d1 = resampleCandles(h1, 24);
+    const h6 = sixHourBuckets(h1);
+    data.set(pair, { h1, h4, d1, h6 });
+    const gaps = h1.slice(1).filter((c, i) => c.t - h1[i].t > 2 * 3600 && c.t - h1[i].t < 48 * 3600).length;
+    coverage.push({
+      pair, h1: h1.length, h4: h4.length, d1: d1.length, h6: h6.length,
+      from: new Date(h1[0].t * 1000).toISOString().slice(0, 10),
+      to: new Date(h1.at(-1).t * 1000).toISOString().slice(0, 10),
+      intraday_gaps_over_2h: gaps,
+      macro_legs: [pair.slice(0, 3), pair.slice(3, 6)].map(c => (macroByCurrency.get(c) || []).length),
+    });
+  }
+  const anyH1 = [...data.values()][0].h1;
+  const dataEnd = new Date(Math.min(...[...data.values()].map(v => v.h1.at(-1).t)) * 1000).toISOString().slice(0, 10);
+  const cutoffs = cutoffTimes(anyH1, CONFIG.period_start, dataEnd);
+
+  const plans = [];
+  const selectionLog = [];
+  for (const cutoff of cutoffs) {
+    const { scores, detail } = macroScoreAt(macroByCurrency, cutoff.t);
+    selectionLog.push({ t: cutoff.t, iso: new Date(cutoff.t).toISOString(), zone: cutoff.zone, scores });
+    for (const pair of PAIRS) {
+      const base = pair.slice(0, 3), quote = pair.slice(3, 6);
+      const sBase = scores[base], sQuote = scores[quote];
+      let diff = null, bias = null, selected = false;
+      if (sBase != null && sQuote != null) {
+        diff = sBase - sQuote;
+        if (Math.abs(diff) >= CONFIG.macro_diff_threshold) {
+          bias = diff > 0 ? 'bullish' : 'bearish';
+          selected = true;
+        } else {
+          bias = diff > 0 ? 'bullish' : 'bearish';
+        }
+      }
+      const { h1, h4, d1, h6 } = data.get(pair);
+      const plan = buildPlan({ pair, cutoff, bias, candles: h1, h4, d1, h6, macro: scores, selection: { diff, selected } });
+      plan.macro_detail = { base, quote, score_base: sBase, score_quote: sQuote, coverage: { base: detail[base], quote: detail[quote] } };
+      if (plan.environment === 'trend' && plan.zone) plan.trigger = scanTrigger(plan, h1, h6);
+      plans.push(plan);
+    }
+  }
+
+  const buildArm = ({ id, requiresMacroSelection, exitMode }) => {
+    const eligiblePool = plans.filter(p => p.environment === 'trend')
+      .filter(p => !requiresMacroSelection || p.macro_selected)
+      .filter(p => p.trigger && p.trigger.status === 'trigger')
+      .sort((a, b) => a.cutoff_t - b.cutoff_t);
+    // Satu pemicu = satu kesempatan. Dua cutoff yang memicu bar H1 yang sama
+    // bukan dua trade; pakai cutoff paling awal.
+    const seenTrigger = new Set();
+    const pool = eligiblePool.filter(plan => {
+      const key = `${plan.pair}|${plan.trigger.bar_t}|${plan.bias}`;
+      if (seenTrigger.has(key)) return false;
+      seenTrigger.add(key);
+      return true;
+    });
+    const trades = [];
+    for (const plan of pool) {
+      const t = plan.trigger;
+      let sl = t.sl, tp = t.tp, mode = 'structural';
+      if (exitMode === 'atr') {
+        const sign = plan.bias === 'bullish' ? 1 : -1;
+        sl = t.fill - sign * t.atr6;
+        tp = t.fill + sign * CONFIG.target_r * t.atr6;
+        // SL 1 ATR harus melindungi wick pemicu; jika tidak, pemicu dilewati.
+        if (sign === 1 ? sl >= t.trigger_low : sl <= t.trigger_high) {
+          trades.push({ pair: plan.pair, filled_t: t.filled_t, closed_t: t.filled_t, status: 'skipped', skip_reason: 'wick_not_inside_1atr_sl' });
+          continue;
+        }
+        mode = 'atr';
+      }
+      const outcome = simulateOutcome(plan.bias, t.fill, sl, tp, data.get(plan.pair).h1, t.filled_t);
+      const spread = SPREAD[plan.pair];
+      const cost_r = spread == null || !(outcome.risk > 0) ? null : spread / outcome.risk;
+      trades.push({
+        pair: plan.pair, bias: plan.bias, cutoff_t: plan.cutoff_t, filled_t: t.filled_t, closed_t: outcome.closed_t,        fill: t.fill, sl, tp, rr: Math.abs(tp - t.fill) / Math.abs(t.fill - sl), stop_mode: mode,
+        status: outcome.status, gross_r: outcome.gross_r ?? null, risk: outcome.risk, cost_r,
+        atr6_at_trigger: t.atr6,
+      });
+    }
+    const skippedWick = trades.filter(t => t.status === 'skipped');
+    const tradable = trades.filter(t => t.status !== 'skipped');
+    const kept = allocate(tradable.map(t => ({ ...t })));
+    const keptIds = new Set(kept.map(t => `${t.pair}|${t.filled_t}|${t.cutoff_t}`));
+    const blocked = tradable.filter(t => !keptIds.has(`${t.pair}|${t.filled_t}|${t.cutoff_t}`));
+    const arm = {
+      id, requiresMacroSelection,
+      plans: plans.map(p => ({ ...p, trigger: p.trigger && { ...p.trigger } })),
+      trades: kept,
+      skipped_wick: skippedWick.length,
+      blocked_by_exposure: blocked.length,
+    };
+    const summary = summarize(arm);
+    summary.deduped_opportunities = eligiblePool.length - pool.length;
+    summary.trigger_reasons = plans.reduce((acc, p) => {
+      if (!p.trigger) return acc;
+      const key = p.trigger.status === 'trigger' ? 'trigger' : (p.trigger.reason || p.trigger.status);
+      acc[key] = (acc[key] || 0) + 1;
+      return acc;
+    }, {});
+    summary.skipped_wick = skippedWick.length;
+    summary.blocked_by_exposure = blocked.length;
+    summary.trades = kept.length + blocked.length;
+    return { summary, trades: [...kept.map(t => ({ ...t, allocated: true })), ...blocked.map(t => ({ ...t, allocated: false })), ...skippedWick] };
+  };
+
+  const armA = buildArm({ id: 'A_aatas_current', requiresMacroSelection: false, exitMode: 'structural' });
+  const armB = buildArm({ id: 'B_entry_trade_selection', requiresMacroSelection: true, exitMode: 'structural' });
+  const armC = buildArm({ id: 'C_entry_trade_1atr_2atr', requiresMacroSelection: true, exitMode: 'atr' });
+
+  const overlap = {
+    a_plus_b_minus: armA.summary.eligible - armB.summary.eligible,
+    same_decisions: true,
+  };
+  const report = {
+    generated_at: new Date().toISOString(),
+    runtime_seconds: Math.round((Date.now() - started) / 100) / 10,
+    config: CONFIG,
+    config_hash: stableHash(CONFIG, 16),
+    data: {
+      candles: { source: '.cache/quiet-anchor/h1 (Dukascopy H1 cache)', pairs: PAIRS.length, from: '2024-01-01', to: dataEnd },
+      macro: { source: '.cache/macro-foundation-v2/normalized.json', rows: [...macroByCurrency.values()].reduce((s, l) => s + l.length, 0), currencies: [...macroByCurrency.keys()].sort(), pillars: ['growth', 'inflation'] },
+      cutoffs: cutoffs.length,
+      first_cutoff: new Date(cutoffs[0].t).toISOString(),
+      last_cutoff: new Date(cutoffs.at(-1).t).toISOString(),
+    },
+    coverage,
+    selection_summary: {
+      cutoffs: selectionLog.length,
+      cutoffs_with_any_pair_selected: selectionLog.filter(s => PAIRS.some(p => {
+        const b = s.scores[p.slice(0, 3)], q = s.scores[p.slice(3, 6)];
+        return b != null && q != null && Math.abs(b - q) >= CONFIG.macro_diff_threshold;
+      })).length,
+    },
+    arms: { A: armA.summary, B: armB.summary, C: armC.summary },
+    trigger_funnel: { ...TRIGGER_STATS, body_ratios: undefined },
+    body_ratio_quantiles: (() => {
+      const ratios = [...TRIGGER_STATS.body_ratios].sort((a, b) => a - b);
+      const q = p => (ratios.length ? ratios[Math.floor(p * (ratios.length - 1))] : null);
+      return { n: ratios.length, q10: q(0.1), q25: q(0.25), median: q(0.5), q75: q(0.75), q90: q(0.9), max: ratios.at(-1) ?? null };
+    })(),
+    overlap,
+    pair_breakdown: Object.fromEntries(PAIRS.map(pair => [pair, {
+      A: armA.trades.filter(t => t.pair === pair && t.allocated && (t.status === 'tp' || t.status === 'sl')).length,
+      B: armB.trades.filter(t => t.pair === pair && t.allocated && (t.status === 'tp' || t.status === 'sl')).length,
+      C: armC.trades.filter(t => t.pair === pair && t.allocated && (t.status === 'tp' || t.status === 'sl')).length,
+    }])),
+  };
+  fs.writeFileSync(path.join(OUT_DIR, 'report.json'), JSON.stringify(report, null, 2));
+  fs.writeFileSync(path.join(OUT_DIR, 'trades_A.json'), JSON.stringify(armA.trades, null, 1));
+  fs.writeFileSync(path.join(OUT_DIR, 'trades_B.json'), JSON.stringify(armB.trades, null, 1));
+  fs.writeFileSync(path.join(OUT_DIR, 'trades_C.json'), JSON.stringify(armC.trades, null, 1));
+  fs.writeFileSync(path.join(OUT_DIR, 'plans.json.gz'), zlib.gzipSync(JSON.stringify(plans)));
+  fs.writeFileSync(path.join(OUT_DIR, 'selection.json.gz'), zlib.gzipSync(JSON.stringify(selectionLog)));
+  fs.writeFileSync(path.join(OUT_DIR, 'manifest.json'), JSON.stringify({
+    generated_at: report.generated_at, config_hash: report.config_hash, runtime_seconds: report.runtime_seconds,
+    reproduce: 'node scripts/aatas_entry_trade_momentum_replay.cjs',
+    inputs: { h1_dir: '.cache/quiet-anchor/h1', macro: '.cache/macro-foundation-v2/normalized.json' },
+    notes: ['Read-only.', 'No AI calls.', 'No production writes.', 'Spread values are estimates.'],
+  }, null, 2));
+  const ratios = [...TRIGGER_STATS.body_ratios].sort((a, b) => a - b);
+  const q = p => (ratios.length ? ratios[Math.floor(p * (ratios.length - 1))] : null);
+  const bodyRatio = { n: ratios.length, q10: q(0.1), q25: q(0.25), median: q(0.5), q75: q(0.75), q90: q(0.9), max: ratios.at(-1) ?? null };
+  console.log(JSON.stringify({ runtime_seconds: report.runtime_seconds, cutoffs: cutoffs.length, data_end: dataEnd, arms: report.arms, trigger_stats: { ...TRIGGER_STATS, body_ratios: undefined }, body_ratio_quantiles: bodyRatio }, null, 2));
+}
+
+main();
