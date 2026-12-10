@@ -24,10 +24,6 @@ Entri yang melanggar = salah tempat, wajib dipindah.
 
 ## Riset Aktif
 
-### [2026-12-09] Pertanyaan terbuka — gambar berita di X sebagai bahan Ringkasan AI
-
-Catatan S518 membahas pembacaan gambar FinancialJuice yang diterima lewat RSS. Untuk gambar dari unggahan X, cara memperoleh gambar, ketepatan OCR membaca angka dan tabel, serta kelayakan meneruskan hasilnya ke Ringkasan AI masih perlu diteliti. Pada konsep terdahulu, pemakaian teks OCR oleh AI masih merupakan pilihan terbuka. Rujukan: S518 di `daun_merah_progress.md` (lokal) dan Session 517 di [changelog](daun_merah.md).
-
 ### [2026-12-03] Mekanisme ECB Tone Meter Econostream dibanding Hawkometer dan CB Bias
 
 **Econostream.** Menilai intervensi publik pejabat ECB yang menunjukkan sikap pribadi secara jelas atau dapat disimpulkan dengan yakin. Seluruh intervensi seorang pejabat pada satu hari dinilai dalam satu skor −10 sampai +10. Skor menggambarkan nada absolut komentar. Sikap historis pejabat, tingkat suku bunga, fase siklus, dan perubahan ekspektasi pasar berada di luar penilaian tersebut. Kategori panduan mencakup netral di sekitar −0,5 hingga +0,5, agak hawkish dari sekitar +0,5 hingga +2,5, dan hawkish dari +2,5 hingga +5, dengan rentang dovish simetris. Skala panel visual dibatasi ±7,5. Pada 2 Desember 2026 indeks menunjukkan +2,91 untuk Governing Council (27 anggota) dan +3,11 untuk Executive Board (6 anggota), keduanya hawkish menurut panduan mereka. Cakupan anggota tidak menunjukkan berapa orang yang menyampaikan komentar baru pada hari tersebut. Halaman publik menjelaskan kriteria penilaian tetapi tidak merinci jendela agregasi, pembobotan hak suara dan umur komentar, perlakuan pejabat yang diam, atau apakah penilaian memakai AI. [Tone Meter dan panduan skor](https://www.econostream-media.com/tonemeter.html) · [Penjelasan unit pejabat per hari](https://www.econostream-media.com/news/2026-03-24/ecb_insight%3A_why_didn%E2%80%99t_our_ecb_tone_meter_turn_as_hawkish_as_markets_after_the_iran_shock_.html) · [Komposisi dan rotasi hak suara ECB](https://www.ecb.europa.eu/ecb/decisions/govc/html/votingrights.en.html)
