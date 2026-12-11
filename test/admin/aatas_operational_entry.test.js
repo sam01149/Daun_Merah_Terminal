@@ -133,6 +133,19 @@ test('bukti as-of menyimpan kalender, sidik jari candle dan ekor H1 yang sudah t
  const empty=op.buildContract({bias:'bullish',label:'EUR/USD',entry_zone:'99-100',sl:'95',tp:'120'},{candles1h:h1},[],T).evidence_snapshot;
  assert.equal(empty.calendar.available,false);assert.equal(empty.calendar.events.length,0);
 });
+test('kekuatan dan kelemahan per mata uang dicatat dari fakta saat keputusan',()=>{
+ const facts=[{currency:'EUR',indicator:'CPI YoY',actual:'3.7%',previous:'3.4%',usable:true},
+  {currency:'EUR',indicator:'GDP QoQ',actual:'0.2%',previous:'0.5%',usable:true},
+  {currency:'USD',indicator:'NFP',actual:'150K',previous:'120K',usable:true},
+  {currency:'USD',indicator:'CPI YoY',actual:'3%',previous:null,usable:false}];
+ const c=op.buildContract({bias:'bearish',label:'EUR/USD',entry_zone:'99-100',sl:'102',tp:'80'},{candles1h:[]},cal,T,facts);
+ const view=c.evidence_snapshot.currency_view;
+ assert.equal(view.length,2);
+ assert.equal(view[0].currency,'EUR');assert.equal(view[0].naik,1);assert.equal(view[0].turun,1);
+ assert.deepEqual(view[0].indikator_naik,['CPI YoY']);assert.deepEqual(view[0].indikator_turun,['GDP QoQ']);
+ assert.equal(view[1].currency,'USD');assert.equal(view[1].naik,1);assert.equal(view[1].tidak_diketahui,1);
+ assert.equal(view[1].basis,'actual_vs_previous_reported_in_same_release');
+});
 test('keputusan ENTRY, TUNGGU, RELAKAN dan data belum lengkap menyimpan alasannya',()=>{
  let {st,candles}=fixture();op.evaluate(st,candles,T+2*H,cal);
  assert.equal(st.operational_decision.decision,'ENTRY');assert.equal(st.operational_decision.reason,'closed_h1_rejection_in_session');

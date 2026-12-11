@@ -124,7 +124,25 @@ function sourceFacts(legs, hashes, now) {
 // Bukti as-of: kalender, jumlah/jam candle, sidik jari dan ekor H1 yang benar-benar
 // tertutup pada waktu keputusan. Dipakai untuk menjawab pertanyaan timing nanti
 // tanpa memakai data sesudah cutoff.
-function evidenceSnapshot(input, events, now, label) {
+// Kekuatan/kelemahan per mata uang dari fakta yang benar-benar diberikan saat
+// keputusan. Hanya arah indikator (actual vs previous), bukan penilaian ekonomi.
+function currencyView(label, facts) {
+  const legs=String(label||'').split('/');
+  return legs.map(currency=>{
+    const items=(facts||[]).filter(f=>f&&f.currency===currency).map(f=>{
+      const a=parseFloat(String(f.actual??'').replace(/[^0-9.-]/g,'')), p=parseFloat(String(f.previous??'').replace(/[^0-9.-]/g,''));
+      const direction=Number.isFinite(a)&&Number.isFinite(p)?(a>p?'naik':a<p?'turun':'datar'):'tidak_diketahui';
+      return {indicator:f.indicator??null,actual:f.actual??null,previous:f.previous??null,direction,usable:!!f.usable};
+    });
+    const count=d=>items.filter(i=>i.direction===d).length;
+    const usable=items.filter(i=>i.usable);
+    return {currency,facts:items.length,naik:count('naik'),turun:count('turun'),datar:count('datar'),tidak_diketahui:count('tidak_diketahui'),
+      indikator_naik:usable.filter(i=>i.direction==='naik').slice(0,5).map(i=>i.indicator),
+      indikator_turun:usable.filter(i=>i.direction==='turun').slice(0,5).map(i=>i.indicator),
+      basis:'actual_vs_previous_reported_in_same_release'};
+  });
+}
+function evidenceSnapshot(input, events, now, label, facts=[]) {
   const legs=String(label||'').split('/');
   const series=(list,seconds)=>{const r=rows(list,seconds,now);return r.length?{count:r.length,first_t:r[0].t,last_t:r.at(-1).t,hash:stableHash(r.map(c=>[c.t,c.o,c.h,c.l,c.c]))}:{count:0,first_t:null,last_t:null,hash:null};};
   const h1=rows(input.candles1h,3600,now), h6=sixHour(h1,now), a=atr(h6,14);
@@ -135,7 +153,8 @@ function evidenceSnapshot(input, events, now, label) {
     calendar:{available:list.length>0,total:list.length,relevant:relevant.length,
       hash:stableHash(list.map(e=>[e?.date??null,e?.time_wib??null,e?.currency??null,e?.event??null,e?.impact??null])),events:relevant},
     candles:{h1:series(input.candles1h,3600),h4:series(input.candles4h,14400),d1:series(input.candles1d,86400),
-      h6_bucket_t:h6.at(-1)?.t??null,atr6h:a>0?a:null,h1_tail:h1.slice(-24)} };
+      h6_bucket_t:h6.at(-1)?.t??null,atr6h:a>0?a:null,h1_tail:h1.slice(-24)},
+    currency_view:currencyView(label,facts) };
 }
 function note(st,decision,reason,at) { st.operational_decision={decision,reason,at}; }
 function buildContract(setup, input, events, now, facts=[]) {
@@ -158,7 +177,7 @@ function buildContract(setup, input, events, now, facts=[]) {
   return { version:1,kind:CONTRACT,strategy,environment:env,decided_at:now,decision_hash:stableHash({env,bounds,sl,tp,bias:setup.bias,now}),
     eligible:!reason,reason,zone:bounds,planned_sl:sl,planned_tp:tp,decision_sl:sl,decision_tp:tp,planned_entry:entry,
     sessions:'london_or_new_york_iana_dst',factual_check:check,source_facts:facts,scenarios,
-    evidence_snapshot:evidenceSnapshot(input,events,now,setup.label),
+    evidence_snapshot:evidenceSnapshot(input,events,now,setup.label,facts),
     event_policy:'new_analysis_after_high_impact_release',min_rr:2 };
 }
 function cancel(st,reason,t) { st.status='canceled'; st.canceled_reason=reason;st.canceled_t=t*1000;st.canceled_detail=reason;note(st,'RELAKAN',reason,t*1000); }
