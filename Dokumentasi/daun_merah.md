@@ -11,12 +11,18 @@ FORMAT   : ## Changelog Session NNN (YYYY-MM-DD) — Judul   (sesi terbaru SELAL
 Entri yang melanggar = salah tempat, wajib dipindah.
 ```
 
-> **Last updated:** 2026-12-01 (Session 522 — validasi historis filter netral ketat)
+> **Last updated:** 2026-12-11 (Session 528 — pemisahan file kerja lokal)
 > **Branch:** main — semua perubahan deployed ke production
 > **Working directory:** `c:\Users\sam\Documents\kerja\Daun_Merah`
 > **Struktur dokumentasi:** mulai dari [peta dokumentasi](README.md); semua file `daun_merah*.md` berada di folder ini (dipindah dari root). Referensi khusus: [daun_merah_ai.md](daun_merah_ai.md) (pemakaian AI: fitur, provider, limit, estimasi frekuensi) dan [daun_merah_vendor.md](daun_merah_vendor.md) (inventaris vendor/layanan eksternal).
 
 **Catatan riset S365:** evaluasi set lima pair AATAS menyimpulkan pair saat ini sudah cukup untuk fase asisten entry. Perluas pair hanya setelah outcome bersih per pair dan kualitas sumber harga cukup; rinciannya di `professional_llm_trader/riset.md` S365.
+
+## Changelog Session 528 (2026-12-11) — Pisahkan jurnal dan alat eksperimen lokal
+
+Jurnal offline menjadi file lokal di `standalone/jurnal-trading.html`. Lokasinya sama dengan yang dipakai peluncur Windows dan penyimpanan browser. Sebanyak 13 skrip eksperimen dan audit satu kali tetap tersedia di workspace pada path semula. `.gitignore` juga mencakup arsip transkrip mentah, skrip verifikasi Browserless, pengaturan VS Code pengguna, direktori Freebuff, dan lingkungan Python lokal. Skrip GitHub Actions, alat operasi dan dependensi pengujian tetap dilacak, bersama aset `brand/` dan suite `test/`.
+
+Uji Chrome pada URL file dengan jaringan dimatikan dan viewport 390 px memeriksa simpan draf, muat ulang, Review, ekspor CSV, serta pemulihan cadangan JSON pada penyimpanan terisolasi. Seluruh alur lulus tanpa galat browser dan tanpa permintaan jaringan.
 
 ## Changelog Session 522 (2026-12-01) — Validasi historis filter netral ketat
 
@@ -433,7 +439,7 @@ Jurnal mandiri sekarang menyediakan pertanyaan opsional di Pra-entry tentang per
 
 ## Changelog Session 488 (2026-11-17) — Jurnal trading manual mandiri
 
-**Hasil.** [Jurnal Trading](../standalone/jurnal-trading.html) adalah satu file HTML yang dibuka langsung di browser dengan desain Daun Merah. Tabel 25 kolom dan detail pra-entry, entry, posisi berjalan, serta exit dan evaluasi mengikuti unsur yang ditelaah dalam [riset jurnal Prime](daun_merah_riset.md#2026-11-17-jurnal-prime-pra-entry-sampai-evaluasi-trade-manual). Draf bisa disimpan dengan pair dan arah. Trade terbuka dan ditutup memakai catatan fill dan exit manual. Form detail menyediakan tesis, skor, skenario, risiko, catatan perubahan bertimestamp, tautan screenshot, MAE/MFE dan hasil tanpa intervensi berdasarkan bukti yang dimasukkan pengguna. Review membandingkan transaksi tertutup per setup, kepatuhan, kedekatan event, dan selisih antara hasil aktual dan estimasi jika keduanya tercatat.
+**Hasil.** Jurnal Trading (`standalone/jurnal-trading.html` di workspace lokal) adalah satu file HTML yang dibuka langsung di browser dengan desain Daun Merah. Tabel 25 kolom dan detail pra-entry, entry, posisi berjalan, serta exit dan evaluasi mengikuti unsur yang ditelaah dalam [riset jurnal Prime](daun_merah_riset.md#2026-11-17-jurnal-prime-pra-entry-sampai-evaluasi-trade-manual). Draf bisa disimpan dengan pair dan arah. Trade terbuka dan ditutup memakai catatan fill dan exit manual. Form detail menyediakan tesis, skor, skenario, risiko, catatan perubahan bertimestamp, tautan screenshot, MAE/MFE dan hasil tanpa intervensi berdasarkan bukti yang dimasukkan pengguna. Review membandingkan transaksi tertutup per setup, kepatuhan, kedekatan event, dan selisih antara hasil aktual dan estimasi jika keduanya tercatat.
 
 **Data dan isolasi.** Penyimpanan browser memakai key tersendiri, dengan ekspor CSV dan cadangan JSON yang bisa dipulihkan. Saldo tercatat mengikuti saldo awal, P/L bersih yang dimasukkan berdasarkan catatan broker, serta setoran/penarikan. Perhitungan hasil persen memakai equity yang dicatat saat entry. Saldo setelah close dibiarkan kosong jika P/L sebelumnya belum tercatat atau beberapa kejadian memiliki menit yang sama dan urutannya tidak diketahui. Nilai net trading dan estimasi tanpa intervensi disimpan terpisah. File berjalan offline, terpisah dari jurnal cloud, broker, AATAS, dan jalur Rencana/Sizing. `standalone/` dikecualikan dari deployment Vercel.
 

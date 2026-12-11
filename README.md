@@ -181,10 +181,10 @@ Aplikasi ini dibagi menjadi beberapa panel antarmuka yang terintegrasi:
 │   ├── package.json        # Dependensi daemon (node-cron, web-push)
 │   ├── railway.json        # Konfigurasi auto-restart policy container di Railway
 │   └── Dockerfile          # Spesifikasi container image Node.js 20+
-├── scripts/                # Script offline & Backtesting
-│   ├── backtest_confluence.js # Backtest area konfluensi lintas rezim volatilitas
-│   ├── backtest_carry.js      # Backtest sinyal carry trade & yield differential
-│   └── backfill_checklist_snapshot.js # Script backfill data checklist
+├── scripts/                # Skrip GitHub Actions, operasi, dan dependensi pengujian
+│   ├── digest_session_fresh.js # Pemeriksaan cache Ringkasan Berita
+│   ├── docs-context.cjs       # Navigasi dan pemeriksaan dokumentasi
+│   └── backfill_checklist_snapshot.js # Backfill data checklist
 ├── test/                   # Suite Unit & Integrasi Test (npm test)
 │   ├── admin/              # Unit test endpoint admin (makro context, cost modeling, dsb.)
 │   ├── feeds/              # Unit test feeds

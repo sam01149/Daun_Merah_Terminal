@@ -11,6 +11,9 @@ Entri yang melanggar = salah tempat, wajib dipindah.
 
 > **Tujuan riset kalender:** Petakan minggu tenang untuk delapan mata uang, lalu uji apakah kalender membantu memilih waktu untuk setup yang sudah punya arah makro dan konfirmasi teknikal. Simulasi Driver vs Quiet Anchor berbasis kejutan USD tercatat sebagai tahap awal di §1. [Uji kalender pada setup makro dan teknikal](#uji-kalender-pada-setup-makro-dan-teknikal)
 
+> **Reproduksi:** perintah backtest di laporan ini dijalankan dari workspace riset
+> lokal, yang menyimpan skrip eksperimen dan data historis pada path terkait.
+
 ## Status riset kalender
 
 **Belum selesai, per 1 Desember 2026.** Pertanyaan utama masih terbuka. Pada minggu ketika salah satu dari delapan mata uang bebas High Impact, kapan harga pasangan lebih konsisten mengikuti bias fundamental relatif kedua mata uang, dan kapan kalender tersebut membantu memilih jendela eksekusi setelah setup teknikal terbentuk?

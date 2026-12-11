@@ -49,3 +49,26 @@ asset/
 
 # Artefak sesi Playwright MCP (snapshot/console log verifikasi visual)
 .playwright-mcp/
+
+# Jurnal offline, arsip sumber, dan pengaturan perkakas workspace lokal
+/standalone/
+/Dokumentasi/prime_academy_transkrip.md
+/.vscode/settings.json
+/.freebuff/
+/.venv/
+
+# Skrip riset/diagnostik lokal; skrip sekali pakai yang baru masuk scratch/
+/scripts/analyze_pair_correlation.js
+/scripts/analyze_setup_opportunity_rate.js
+/scripts/audit_marc_weekly_patterns.js
+/scripts/audit_smart_bias_components.js
+/scripts/backtest_carry.js
+/scripts/backtest_confluence.js
+/scripts/backtest_quiet_anchor.py
+/scripts/backtest_quiet_calendar.py
+/scripts/backtest_quiet_transition.py
+/scripts/download_quiet_anchor_histdata.py
+/scripts/download_quiet_anchor_prices.py
+/scripts/score_quiet_calendar_macro.cjs
+/scripts/validate_quiet_transition.py
+/scripts/browserless_live_check.cjs

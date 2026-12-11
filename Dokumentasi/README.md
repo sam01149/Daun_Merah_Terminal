@@ -35,6 +35,12 @@ atau belum pernah dibahas. Jika tugas bergantung pada file lokal yang tidak ada,
 nyatakan batas konteks tersebut sebelum menyimpulkan atau melanjutkan pekerjaan terkait.
 Jangan memublikasikannya dengan force-add.
 
+Jurnal offline dibuka dari `standalone/jurnal-trading.html` di workspace lokal.
+Skrip eksperimen dan audit yang tercantum di `.gitignore` tetap bisa dijalankan
+dari path semula. Gunakan `scratch/` untuk eksperimen sekali pakai yang baru.
+GitHub menyimpan aset aplikasi, pengujian, dan skrip yang dibutuhkan jadwal,
+operasi, atau pengujian. Kriteria publikasi mengikuti `ATURAN.md` §3.
+
 ## 2. Pembagian dua cakupan
 
 | Cakupan | Tempat | Cara menentukan |
