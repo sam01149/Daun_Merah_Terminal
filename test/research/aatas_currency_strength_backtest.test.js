@@ -61,6 +61,18 @@ test('ringkasan menghitung net, biaya, dan hasil tanpa pemenang terbesar', () =>
   assert.equal(s.timeout, 1);
 });
 
+test('cutoff dibatasi tanggal mulai dan tanggal akhir', () => {
+  const candles = [];
+  for (let day = 0; day < 10; day += 1) {
+    for (let hour = 0; hour < 24; hour += 1) candles.push(bar(Date.UTC(2024, 0, 1 + day, hour) / 1000, 1, 1, 1, 1));
+  }
+  const all = bt.cutoffTimes(candles, '2024-01-01', 'Europe/London', null);
+  assert.ok(all.length > 0);
+  const bounded = bt.cutoffTimes(candles, '2024-01-01', 'Europe/London', '2024-01-03');
+  assert.ok(bounded.length < all.length);
+  assert.ok(bounded.every(ms => ms <= Date.parse('2024-01-03T23:59:59Z')));
+});
+
 test('MAE dan MFE dihitung dari harga fill tanpa stop', () => {
   const candles = [bar(0, 100, 101, 99, 100), bar(3600, 100, 101, 98, 100), bar(7200, 100, 103, 99, 102)];
   const buy = bt.excursion(candles, 0, 24, 1, 1);

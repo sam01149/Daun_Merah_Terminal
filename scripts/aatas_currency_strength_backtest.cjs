@@ -29,7 +29,11 @@ const rank = require('./aatas_currency_rank_replay.cjs');
 const ROOT = path.resolve(__dirname, '..');
 const H1_DIR = path.join(ROOT, '.cache', 'quiet-anchor', 'h1');
 const ZONE = process.env.CS_ZONE === 'ny' ? 'America/New_York' : 'Europe/London';
-const OUT_DIR = path.join(ROOT, '.cache', 'aatas-entry-trade-momentum', process.env.CS_ZONE === 'ny' ? 'currency-backtest-ny' : 'currency-backtest');
+const START = process.env.CS_START || '2025-01-01';
+const END = process.env.CS_END || null;
+const LOAD_FROM = process.env.CS_LOAD_FROM || (START <= '2024-01-01' ? '2023-01-01' : '2024-06-01');
+const TAG = process.env.CS_TAG || (START === '2025-01-01' ? '' : `-${START.slice(0, 4)}`);
+const OUT_DIR = path.join(ROOT, '.cache', 'aatas-entry-trade-momentum', `currency-backtest${TAG}${process.env.CS_ZONE === 'ny' ? '-ny' : ''}`);
 const PAIRS = [
   'AUDCAD', 'AUDCHF', 'AUDJPY', 'AUDNZD', 'AUDUSD',
   'CADCHF', 'CADJPY', 'CHFJPY',
@@ -51,8 +55,9 @@ const SPREAD = {
 
 const CONFIG = Object.freeze({
   version: 1,
-  period_start: '2025-01-01',
-  load_from: '2024-06-01',
+  period_start: START,
+  period_end: END,
+  load_from: LOAD_FROM,
   cutoff_zone: ZONE,
   cutoff_hour: 8,
   atr_period: 14,
@@ -129,15 +134,16 @@ function indexAtOrAfter(candles, ms) {
   return found;
 }
 
-function cutoffTimes(candles, fromIso, zone = CONFIG.cutoff_zone) {
+function cutoffTimes(candles, fromIso, zone = CONFIG.cutoff_zone, toIso = CONFIG.period_end) {
   const formatter = new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', hourCycle: 'h23' });
   const dayFormatter = new Intl.DateTimeFormat('en-GB', { timeZone: zone, weekday: 'short' });
   const from = Date.parse(`${fromIso}T00:00:00Z`);
+  const to = toIso ? Date.parse(`${toIso}T23:59:59Z`) : Infinity;
   const seen = new Set();
   const out = [];
   for (const candle of candles) {
     const ms = candle.t * 1000;
-    if (ms < from) continue;
+    if (ms < from || ms > to) continue;
     if (Number(formatter.format(ms)) !== CONFIG.cutoff_hour) continue;
     const day = dayFormatter.format(ms);
     if (day === 'Sat' || day === 'Sun') continue;
@@ -471,6 +477,7 @@ function main() {
     data: {
       pairs: data.size,
       period_start: CONFIG.period_start,
+      period_end: CONFIG.period_end,
       data_end: new Date(lastMs).toISOString().slice(0, 10),
       cutoffs: cutoffs.length,
       macro_mode: 'historical_proxy',
