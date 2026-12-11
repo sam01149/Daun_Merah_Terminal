@@ -61,6 +61,29 @@ test('ringkasan menghitung net, biaya, dan hasil tanpa pemenang terbesar', () =>
   assert.equal(s.timeout, 1);
 });
 
+test('MAE dan MFE dihitung dari harga fill tanpa stop', () => {
+  const candles = [bar(0, 100, 101, 99, 100), bar(3600, 100, 101, 98, 100), bar(7200, 100, 103, 99, 102)];
+  const buy = bt.excursion(candles, 0, 24, 1, 1);
+  assert.equal(buy.mfe, 3);
+  assert.equal(buy.mae, 2);
+  const sell = bt.excursion(candles, 0, 24, -1, 1);
+  assert.equal(sell.mfe, 2);
+  assert.equal(sell.mae, 3);
+  assert.equal(bt.excursion(candles, 0, 24, 1, 0), null);
+});
+
+test('persentil dan ringkasan MAE pemenang', () => {
+  assert.equal(bt.percentile([1, 2, 3, 4], 0.5), 2);
+  assert.equal(bt.percentile([1, 2, 3, 4], 0.75), 3);
+  assert.equal(bt.percentile([], 0.5), null);
+  const summary = bt.excursionSummary([{ mfe: 3, mae: 1 }, { mfe: 2.5, mae: 2 }, { mfe: 1, mae: 5 }]);
+  assert.equal(summary.n, 3);
+  assert.equal(summary.winners, 2);
+  assert.equal(summary.mae_winners.p50, 1);
+  assert.equal(summary.mae_winners.p75, 2);
+  assert.equal(summary.mae_all.p50, 2);
+});
+
 test('bootstrap per minggu deterministik untuk seed yang sama', () => {
   const trades = [];
   for (let week = 0; week < 20; week += 1) {

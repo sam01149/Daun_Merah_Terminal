@@ -28,7 +28,8 @@ const rank = require('./aatas_currency_rank_replay.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const H1_DIR = path.join(ROOT, '.cache', 'quiet-anchor', 'h1');
-const OUT_DIR = path.join(ROOT, '.cache', 'aatas-entry-trade-momentum', 'currency-backtest');
+const ZONE = process.env.CS_ZONE === 'ny' ? 'America/New_York' : 'Europe/London';
+const OUT_DIR = path.join(ROOT, '.cache', 'aatas-entry-trade-momentum', process.env.CS_ZONE === 'ny' ? 'currency-backtest-ny' : 'currency-backtest');
 const PAIRS = [
   'AUDCAD', 'AUDCHF', 'AUDJPY', 'AUDNZD', 'AUDUSD',
   'CADCHF', 'CADJPY', 'CHFJPY',
@@ -52,7 +53,7 @@ const CONFIG = Object.freeze({
   version: 1,
   period_start: '2025-01-01',
   load_from: '2024-06-01',
-  cutoff_zone: 'Europe/London',
+  cutoff_zone: ZONE,
   cutoff_hour: 8,
   atr_period: 14,
   stop_atr: 1,
@@ -67,6 +68,8 @@ const CONFIG = Object.freeze({
     // horizon 20 hari. Bukan klaim lulus; dipakai untuk memisahkan efek stop.
     { id: 'wide_2atr_4atr', strong: 1, weak: 1, min_gap: null, primary: false, exploratory: true, stop_atr: 2, target_atr: 4, max_bars: 480 },
     { id: 'time_exit_20d', strong: 1, weak: 1, min_gap: null, primary: false, exploratory: true, stop_atr: 1, target_atr: 2, max_bars: 480 },
+    // Sensitivitas jarak stop dengan rasio 1:2 tetap. Bukan pemilihan varian.
+    ...[1, 1.5, 2.5, 3].map(multiplier => ({ id: `grid_stop${multiplier}_target${2 * multiplier}`, strong: 1, weak: 1, min_gap: null, primary: false, exploratory: true, stop_atr: multiplier, target_atr: 2 * multiplier, max_bars: 480 })),
   ],
 });
 
@@ -201,6 +204,47 @@ function forwardReturn(candles, cutoffMs, hours) {
   if (j === i) return null;
   if (targetMs - candles[j].t * 1000 > 24 * 3600000) return null;
   return { entry: candles[i].o, exit: candles[j].c, bars: j - i + 1 };
+}
+
+// MFE/MAE dalam ATR dari harga fill, tanpa stop. Dipakai untuk menilai jarak
+// stop yang benar-benar dibutuhkan, bukan menebak multiplier.
+function excursion(candles, cutoffMs, hours, sign, atrValue) {
+  const i = indexAtOrAfter(candles, cutoffMs);
+  if (i < 0 || !(atrValue > 0)) return null;
+  const entry = candles[i].o;
+  const targetMs = cutoffMs + hours * 3600000;
+  let mfe = 0, mae = 0, bars = 0;
+  for (let j = i; j < candles.length && candles[j].t * 1000 <= targetMs; j += 1) {
+    const bar = candles[j];
+    const favorable = sign === 1 ? bar.h - entry : entry - bar.l;
+    const adverse = sign === 1 ? entry - bar.l : bar.h - entry;
+    mfe = Math.max(mfe, favorable);
+    mae = Math.max(mae, adverse);
+    bars += 1;
+  }
+  if (!bars) return null;
+  return { mfe: mfe / atrValue, mae: mae / atrValue, bars };
+}
+
+function percentile(values, p) {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1));
+  return sorted[index];
+}
+
+function excursionSummary(rows) {
+  const usable = rows.filter(row => Number.isFinite(row.mfe) && Number.isFinite(row.mae));
+  const winners = usable.filter(row => row.mfe >= 2);
+  const maeOf = list => list.map(row => row.mae);
+  return {
+    n: usable.length,
+    winners: winners.length,
+    winner_share: usable.length ? winners.length / usable.length : null,
+    mae_winners: { p50: percentile(maeOf(winners), 0.5), p75: percentile(maeOf(winners), 0.75), p80: percentile(maeOf(winners), 0.8), p90: percentile(maeOf(winners), 0.9), p95: percentile(maeOf(winners), 0.95) },
+    mae_all: { p50: percentile(maeOf(usable), 0.5), p75: percentile(maeOf(usable), 0.75), p80: percentile(maeOf(usable), 0.8), p90: percentile(maeOf(usable), 0.9), p95: percentile(maeOf(usable), 0.95) },
+    mfe_all: { p50: percentile(usable.map(row => row.mfe), 0.5), p75: percentile(usable.map(row => row.mfe), 0.75), p90: percentile(usable.map(row => row.mfe), 0.9) },
+  };
 }
 
 function pearson(xs, ys) {
@@ -373,7 +417,9 @@ function main() {
         const forward = forwardReturn(pairData.candles, cutoffMs, hours);
         entry[`r${hours}`] = forward ? (sign * (forward.exit - forward.entry)) / risk : null;
       }
-      directionRows.push({ cutoff_ms: cutoffMs, pair: row.pair, order: row.order, gap: row.diff, ...entry });
+      const exc = excursion(pairData.candles, cutoffMs, 480, sign, risk);
+      directionRows.push({ cutoff_ms: cutoffMs, pair: row.pair, order: row.order, gap: row.diff, ...entry,
+        mfe: exc ? exc.mfe : null, mae: exc ? exc.mae : null });
     }
     for (const state of results.values()) {
       const variant = state;
@@ -438,6 +484,7 @@ function main() {
       'Satu posisi per mata uang; sinyal lain dilewati dan dihitung terpisah.',
     ],
     direction_check: directionSummary(directionRows, [24, 120, 480]),
+    excursion_check: excursionSummary(directionRows.filter(row => row.order === 1)),
     variants: [...results.values()].map(state => ({
       id: state.id, strong: state.strong, weak: state.weak, min_gap: state.min_gap, primary: state.primary,
       exploratory: !!state.exploratory, stop_atr: state.stop_atr ?? CONFIG.stop_atr, target_atr: state.target_atr ?? CONFIG.target_atr, max_bars: state.max_bars ?? CONFIG.max_bars,
@@ -450,6 +497,13 @@ function main() {
   };
   fs.mkdirSync(OUT_DIR, { recursive: true });
   fs.writeFileSync(path.join(OUT_DIR, 'report.json'), `${JSON.stringify(report, null, 2)}\n`);
+  {
+    const e = report.excursion_check;
+    const fmt = value => (value == null ? 'n/a' : value.toFixed(2));
+    console.log(`MFE/MAE 20 hari (top1): ${e.n} sinyal, ${e.winners} mencapai 2 ATR (${e.winner_share == null ? 'n/a' : (e.winner_share * 100).toFixed(1)}%)`);
+    console.log(`   MAE pemenang p50 ${fmt(e.mae_winners.p50)} p75 ${fmt(e.mae_winners.p75)} p80 ${fmt(e.mae_winners.p80)} p90 ${fmt(e.mae_winners.p90)} p95 ${fmt(e.mae_winners.p95)} ATR`);
+    console.log(`   MAE semua p50 ${fmt(e.mae_all.p50)} p75 ${fmt(e.mae_all.p75)} p80 ${fmt(e.mae_all.p80)} p90 ${fmt(e.mae_all.p90)} p95 ${fmt(e.mae_all.p95)} ATR`);
+  }
   for (const [hours, item] of Object.entries(report.direction_check)) {
     const pct = value => (value == null ? 'n/a' : `${(value * 100).toFixed(1)}%`);
     console.log(`arah ${hours} jam: top1 positif ${pct(item.top1_positive_share)} dari ${item.top1_n}, rata-rata ${item.top1_mean_r == null ? 'n/a' : item.top1_mean_r.toFixed(3)}R, korelasi selisih-vs-return ${item.gap_return_correlation_mean == null ? 'n/a' : item.gap_return_correlation_mean.toFixed(3)} (${pct(item.gap_return_correlation_positive_share)} hari positif)`);
@@ -465,6 +519,6 @@ function main() {
   console.log(`laporan: ${path.relative(ROOT, path.join(OUT_DIR, 'report.json'))}`);
 }
 
-module.exports = { CONFIG, PAIRS, SPREAD, sixHour, atrAt, cutoffTimes, candidatesFor, simulate, summarize, bootstrapMean, weekKey, pairCurrencies, mulberry32, indexAtOrAfter, forwardReturn, pearson, directionSummary };
+module.exports = { CONFIG, PAIRS, SPREAD, sixHour, atrAt, cutoffTimes, candidatesFor, simulate, summarize, bootstrapMean, weekKey, pairCurrencies, mulberry32, indexAtOrAfter, forwardReturn, pearson, directionSummary, excursion, excursionSummary, percentile };
 
 if (require.main === module) main();
