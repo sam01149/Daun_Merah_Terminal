@@ -25,7 +25,8 @@ file lain cukup menunjuk jika memerlukan konteksnya.
    Baca juga alasan keputusan lama yang ditolak/dicabut sebelum mengusulkan ulang.
 4. Cocokkan klaim dengan source code dan bukti bertanggal. Baca kondisi sekarang
    di dokumen pemiliknya; jangan memakai angka/model dari sesi lama sebagai konfigurasi aktif.
-5. Catat hasil mengikuti routing `ATURAN.md`; gunakan §4 untuk membedakan statusnya.
+5. Sebelum mencatat, commit, atau push, periksa relevansinya ke pengembangan Daun Merah menurut `ATURAN.md` §3.
+   Untuk catatan yang memenuhi kriteria, ikuti routing di `ATURAN.md` §2 dan gunakan §4 di bawah untuk membedakan statusnya.
 
 **Clone GitHub berbeda dengan workspace lokal.** Aturan agent, plan/progress,
 SOP audit dan sebagian besar dokumen Professional LLM Trader sengaja lokal
