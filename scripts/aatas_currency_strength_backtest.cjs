@@ -63,6 +63,10 @@ const CONFIG = Object.freeze({
     { id: 'top1_bottom1', strong: 1, weak: 1, min_gap: null, primary: true },
     { id: 'top2_bottom2', strong: 2, weak: 2, min_gap: null, primary: false },
     { id: 'top1_bottom1_gap030', strong: 1, weak: 1, min_gap: 0.30, primary: false },
+    // Dua varian eksplorasi setelah melihat bahwa arah benar lebih sering pada
+    // horizon 20 hari. Bukan klaim lulus; dipakai untuk memisahkan efek stop.
+    { id: 'wide_2atr_4atr', strong: 1, weak: 1, min_gap: null, primary: false, exploratory: true, stop_atr: 2, target_atr: 4, max_bars: 480 },
+    { id: 'time_exit_20d', strong: 1, weak: 1, min_gap: null, primary: false, exploratory: true, stop_atr: 1, target_atr: 2, max_bars: 480 },
   ],
 });
 
@@ -158,11 +162,13 @@ function candidatesFor(variant, ordering) {
   return variant.min_gap == null ? unique : unique.filter(row => row.diff >= variant.min_gap);
 }
 
-function simulate({ candles, entryIndex, sign, risk, spread, maxBars = CONFIG.max_bars }) {
+function simulate({ candles, entryIndex, sign, atr: atrValue, spread, stopAtr = CONFIG.stop_atr, targetAtr = CONFIG.target_atr, maxBars = CONFIG.max_bars }) {
   const fillCandle = candles[entryIndex];
   const fill = fillCandle.o;
+  const risk = stopAtr * atrValue;
   const sl = fill - sign * risk;
-  const tp = fill + sign * CONFIG.target_atr * risk;
+  const tp = fill + sign * targetAtr * atrValue;
+  const targetR = targetAtr / stopAtr;
   let slewBar = null;
   let ambiguous = 0;
   for (let i = entryIndex; i < candles.length && i < entryIndex + maxBars; i += 1) {
@@ -172,7 +178,7 @@ function simulate({ candles, entryIndex, sign, risk, spread, maxBars = CONFIG.ma
     if (hitSl || hitTp) {
       if (hitSl && hitTp) ambiguous = 1;
       const outcome = hitSl ? 'sl' : 'tp';
-      const gross = outcome === 'tp' ? CONFIG.target_atr : -1;
+      const gross = outcome === 'tp' ? targetR : -1;
       return { fill, sl, tp, entry_t: fillCandle.t, exit_t: bar.t, outcome: ambiguous ? 'sl' : outcome, ambiguous, bars: i - entryIndex + 1,
         gross_r: ambiguous ? -1 : gross, net_r: (ambiguous ? -1 : gross) - spread / risk, stress_r: (ambiguous ? -1 : gross) - (2 * spread) / risk, timeout: false };
     }
@@ -182,6 +188,72 @@ function simulate({ candles, entryIndex, sign, risk, spread, maxBars = CONFIG.ma
   const gross = sign * (last.c - fill) / risk;
   return { fill, sl, tp, entry_t: fillCandle.t, exit_t: last.t, outcome: 'timeout', ambiguous: 0, bars: Math.min(maxBars, candles.length - entryIndex),
     gross_r: gross, net_r: gross - spread / risk, stress_r: gross - (2 * spread) / risk, timeout: true };
+}
+
+// Arah saja, tanpa stop/target/biaya: apakah pair yang skornya lebih tinggi
+// benar-benar bergerak lebih menguntungkan pada horizon tertentu?
+function forwardReturn(candles, cutoffMs, hours) {
+  const i = indexAtOrAfter(candles, cutoffMs);
+  if (i < 0) return null;
+  const targetMs = cutoffMs + hours * 3600000;
+  let j = i;
+  while (j + 1 < candles.length && candles[j + 1].t * 1000 <= targetMs) j += 1;
+  if (j === i) return null;
+  if (targetMs - candles[j].t * 1000 > 24 * 3600000) return null;
+  return { entry: candles[i].o, exit: candles[j].c, bars: j - i + 1 };
+}
+
+function pearson(xs, ys) {
+  const n = Math.min(xs.length, ys.length);
+  if (n < 3) return null;
+  const mx = xs.slice(0, n).reduce((s, v) => s + v, 0) / n;
+  const my = ys.slice(0, n).reduce((s, v) => s + v, 0) / n;
+  let num = 0, dx = 0, dy = 0;
+  for (let i = 0; i < n; i += 1) {
+    const a = xs[i] - mx, b = ys[i] - my;
+    num += a * b; dx += a * a; dy += b * b;
+  }
+  if (!(dx > 0) || !(dy > 0)) return null;
+  return num / Math.sqrt(dx * dy);
+}
+
+function directionSummary(rows, horizons) {
+  const out = {};
+  for (const hours of horizons) {
+    const key = `r${hours}`;
+    const usable = rows.filter(row => Number.isFinite(row[key]));
+    const top = usable.filter(row => row.order === 1);
+    const topPositive = top.filter(row => row[key] > 0).length;
+    const byDay = new Map();
+    for (const row of usable) {
+      if (!byDay.has(row.cutoff_ms)) byDay.set(row.cutoff_ms, []);
+      byDay.get(row.cutoff_ms).push(row);
+    }
+    const correlations = [];
+    const topFive = [], bottomFive = [];
+    for (const day of byDay.values()) {
+      if (day.length < 10) continue;
+      const r = pearson(day.map(row => row.gap), day.map(row => row[key]));
+      if (r != null) correlations.push(r);
+      const sorted = [...day].sort((a, b) => b.gap - a.gap);
+      for (const row of sorted.slice(0, 5)) topFive.push(row[key]);
+      for (const row of sorted.slice(-5)) bottomFive.push(row[key]);
+    }
+    const mean = arr => (arr.length ? arr.reduce((s, v) => s + v, 0) / arr.length : null);
+    out[hours] = {
+      pairs: usable.length,
+      top1_n: top.length,
+      top1_positive: topPositive,
+      top1_positive_share: top.length ? topPositive / top.length : null,
+      top1_mean_r: mean(top.map(row => row[key])),
+      gap_return_correlation_mean: mean(correlations),
+      gap_return_correlation_positive_share: correlations.length ? correlations.filter(v => v > 0).length / correlations.length : null,
+      days: correlations.length,
+      top5_mean_r: mean(topFive),
+      bottom5_mean_r: mean(bottomFive),
+    };
+  }
+  return out;
 }
 
 function mulberry32(seed) {
@@ -275,6 +347,7 @@ function main() {
   const cutoffs = cutoffTimes(reference.candles, CONFIG.period_start);
   const results = new Map(CONFIG.variants.map(variant => [variant.id, { ...variant, trades: [], skipped_exposure: 0, no_atr: 0, no_fill: 0, no_rank: 0, signal_days: 0, no_fill_reason: {} }]));
   const scoreCache = new Map();
+  const directionRows = [];
 
   for (const cutoffMs of cutoffs) {
     const dayKey = `${Math.floor(cutoffMs / 86400000)}`;
@@ -288,6 +361,19 @@ function main() {
     if (cached.ranking.length < 8) {
       for (const state of results.values()) state.no_rank += 1;
       continue;
+    }
+    for (const row of cached.ordering) {
+      const pairData = data.get(row.pair) || data.get(row.quote + row.base);
+      if (!pairData) continue;
+      const sign = data.has(row.pair) ? 1 : -1;
+      const risk = atrAt(pairData.h6, Math.floor(cutoffMs / 1000));
+      if (!risk) continue;
+      const entry = {};
+      for (const hours of [24, 120, 480]) {
+        const forward = forwardReturn(pairData.candles, cutoffMs, hours);
+        entry[`r${hours}`] = forward ? (sign * (forward.exit - forward.entry)) / risk : null;
+      }
+      directionRows.push({ cutoff_ms: cutoffMs, pair: row.pair, order: row.order, gap: row.diff, ...entry });
     }
     for (const state of results.values()) {
       const variant = state;
@@ -320,7 +406,8 @@ function main() {
         if (fillCandle.t * 1000 - cutoffMs > CONFIG.fill_max_delay_hours * 3600000) { variant.no_fill += 1; variant.no_fill_reason.fill_delay = (variant.no_fill_reason.fill_delay || 0) + 1; continue; }
         const spread = SPREAD[symbol];
         if (spread == null) { variant.no_fill += 1; variant.no_fill_reason.no_spread = (variant.no_fill_reason.no_spread || 0) + 1; continue; }
-        const trade = simulate({ candles: pairData.candles, entryIndex, sign, risk, spread });
+        const trade = simulate({ candles: pairData.candles, entryIndex, sign, atr: risk, spread,
+          stopAtr: variant.stop_atr ?? CONFIG.stop_atr, targetAtr: variant.target_atr ?? CONFIG.target_atr, maxBars: variant.max_bars ?? CONFIG.max_bars });
         if (!trade) { variant.no_fill += 1; variant.no_fill_reason.simulate_failed = (variant.no_fill_reason.simulate_failed || 0) + 1; continue; }
         variant.trades.push({ pair: symbol, direction: sign === 1 ? 'buy' : 'sell', ranked_pair: candidate.pair, cutoff_ms: cutoffMs, base, quote, gap: candidate.diff, risk, spread, ...trade });
         busy.set(base, trade.exit_t * 1000);
@@ -350,8 +437,10 @@ function main() {
       'Biaya hanya spread taksiran; swap dan komisi tidak dihitung.',
       'Satu posisi per mata uang; sinyal lain dilewati dan dihitung terpisah.',
     ],
+    direction_check: directionSummary(directionRows, [24, 120, 480]),
     variants: [...results.values()].map(state => ({
       id: state.id, strong: state.strong, weak: state.weak, min_gap: state.min_gap, primary: state.primary,
+      exploratory: !!state.exploratory, stop_atr: state.stop_atr ?? CONFIG.stop_atr, target_atr: state.target_atr ?? CONFIG.target_atr, max_bars: state.max_bars ?? CONFIG.max_bars,
       signal_days: state.signal_days, skipped_exposure: state.skipped_exposure, no_atr: state.no_atr, no_fill: state.no_fill, no_rank: state.no_rank,
       no_fill_reason: state.no_fill_reason,
       summary: summarize(state.trades),
@@ -361,6 +450,11 @@ function main() {
   };
   fs.mkdirSync(OUT_DIR, { recursive: true });
   fs.writeFileSync(path.join(OUT_DIR, 'report.json'), `${JSON.stringify(report, null, 2)}\n`);
+  for (const [hours, item] of Object.entries(report.direction_check)) {
+    const pct = value => (value == null ? 'n/a' : `${(value * 100).toFixed(1)}%`);
+    console.log(`arah ${hours} jam: top1 positif ${pct(item.top1_positive_share)} dari ${item.top1_n}, rata-rata ${item.top1_mean_r == null ? 'n/a' : item.top1_mean_r.toFixed(3)}R, korelasi selisih-vs-return ${item.gap_return_correlation_mean == null ? 'n/a' : item.gap_return_correlation_mean.toFixed(3)} (${pct(item.gap_return_correlation_positive_share)} hari positif)`);
+    console.log(`   5 teratas ${item.top5_mean_r == null ? 'n/a' : item.top5_mean_r.toFixed(3)}R, 5 terbawah ${item.bottom5_mean_r == null ? 'n/a' : item.bottom5_mean_r.toFixed(3)}R`);
+  }
   for (const variant of report.variants) {
     const s = variant.summary;
     const ci = s.ci95_mean;
@@ -371,6 +465,6 @@ function main() {
   console.log(`laporan: ${path.relative(ROOT, path.join(OUT_DIR, 'report.json'))}`);
 }
 
-module.exports = { CONFIG, PAIRS, SPREAD, sixHour, atrAt, cutoffTimes, candidatesFor, simulate, summarize, bootstrapMean, weekKey, pairCurrencies, mulberry32, indexAtOrAfter };
+module.exports = { CONFIG, PAIRS, SPREAD, sixHour, atrAt, cutoffTimes, candidatesFor, simulate, summarize, bootstrapMean, weekKey, pairCurrencies, mulberry32, indexAtOrAfter, forwardReturn, pearson, directionSummary };
 
 if (require.main === module) main();
