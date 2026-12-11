@@ -120,6 +120,30 @@ test('range tetap tidak masuk ketika kalender tentative dan ketika zona diubah t
  ({st,candles}=fixture());st.entry_zone='90-91';op.evaluate(st,candles,T+2*H,cal);assert.equal(st.status,'invalid');
 });
 
+test('bukti as-of menyimpan kalender, sidik jari candle dan ekor H1 yang sudah tertutup',()=>{
+ const h1=Array.from({length:400},(_,i)=>bar(T-(400-i)*H,100,101,99,100));
+ const c=op.buildContract({bias:'bullish',label:'EUR/USD',entry_zone:'99-100',sl:'95',tp:'120'},{candles1h:h1},cal,T);
+ const snap=c.evidence_snapshot;
+ assert.equal(snap.at,T);assert.equal(snap.basis,'closed_candles_and_passed_calendar_only');
+ assert.equal(snap.calendar.available,true);assert.equal(snap.calendar.events[0].event,'GDP');assert.equal(snap.calendar.events[0].currency,'USD');
+ assert.ok(snap.calendar.hash);assert.equal(snap.candles.h1.count,h1.length);assert.equal(snap.candles.h1_tail.length,24);
+ assert.ok(snap.candles.h1.hash);
+ const future=[...h1,bar(T+H,100,101,99,100)];
+ assert.deepEqual(op.buildContract({bias:'bullish',label:'EUR/USD',entry_zone:'99-100',sl:'95',tp:'120'},{candles1h:future},cal,T).evidence_snapshot.candles.h1,snap.candles.h1);
+ const empty=op.buildContract({bias:'bullish',label:'EUR/USD',entry_zone:'99-100',sl:'95',tp:'120'},{candles1h:h1},[],T).evidence_snapshot;
+ assert.equal(empty.calendar.available,false);assert.equal(empty.calendar.events.length,0);
+});
+test('keputusan ENTRY, TUNGGU, RELAKAN dan data belum lengkap menyimpan alasannya',()=>{
+ let {st,candles}=fixture();op.evaluate(st,candles,T+2*H,cal);
+ assert.equal(st.operational_decision.decision,'ENTRY');assert.equal(st.operational_decision.reason,'closed_h1_rejection_in_session');
+ assert.equal(st.operational_decision.at,(T+H));
+ ({st,candles}=fixture());op.evaluate(st,candles,T+H-1,cal);
+ assert.equal(st.status,'pending');assert.equal(st.operational_decision.decision,'TUNGGU');
+ ({st,candles}=fixture());op.evaluate(st,candles,T+2*H,[{date:'2026-11-05',time_wib:'17:30 WIB',impact:'High',currency:'USD',event:'CPI'}]);
+ assert.equal(st.operational_decision.decision,'RELAKAN');assert.equal(st.operational_decision.reason,'event_requires_new_analysis');
+ ({st,candles}=fixture());op.evaluate(st,candles,T+2*H,[]);
+ assert.equal(st.operational_decision.decision,'DATA_BELUM_LENGKAP');assert.equal(st.operational_decision.reason,'calendar_unavailable');
+});
 test('open H1 tersedia langsung setelah trigger close; high-low candle berjalan tidak menjadi outcome',()=>{
  const {st,candles}=fixture();candles.at(-1).h=125;
  op.evaluate(st,candles,T+H+5*60000,cal);

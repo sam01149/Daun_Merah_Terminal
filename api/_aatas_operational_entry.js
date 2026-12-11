@@ -121,6 +121,23 @@ function sourceFacts(legs, hashes, now) {
   }
   return legs.flatMap(cur=>out.filter(f=>f.currency===cur).sort((a,b)=>(a.age_days??Infinity)-(b.age_days??Infinity)).slice(0,10));
 }
+// Bukti as-of: kalender, jumlah/jam candle, sidik jari dan ekor H1 yang benar-benar
+// tertutup pada waktu keputusan. Dipakai untuk menjawab pertanyaan timing nanti
+// tanpa memakai data sesudah cutoff.
+function evidenceSnapshot(input, events, now, label) {
+  const legs=String(label||'').split('/');
+  const series=(list,seconds)=>{const r=rows(list,seconds,now);return r.length?{count:r.length,first_t:r[0].t,last_t:r.at(-1).t,hash:stableHash(r.map(c=>[c.t,c.o,c.h,c.l,c.c]))}:{count:0,first_t:null,last_t:null,hash:null};};
+  const h1=rows(input.candles1h,3600,now), h6=sixHour(h1,now), a=atr(h6,14);
+  const list=Array.isArray(events)?events:[];
+  const relevant=list.filter(e=>e&&legs.includes(e.currency)&&e.impact==='High').slice(0,20)
+    .map(e=>({date:e.date??null,time_wib:e.time_wib??null,currency:e.currency??null,event:e.event??null,impact:e.impact??null,actual:e.actual??null,forecast:e.forecast??null,previous:e.previous??null}));
+  return { at:now, basis:'closed_candles_and_passed_calendar_only',
+    calendar:{available:list.length>0,total:list.length,relevant:relevant.length,
+      hash:stableHash(list.map(e=>[e?.date??null,e?.time_wib??null,e?.currency??null,e?.event??null,e?.impact??null])),events:relevant},
+    candles:{h1:series(input.candles1h,3600),h4:series(input.candles4h,14400),d1:series(input.candles1d,86400),
+      h6_bucket_t:h6.at(-1)?.t??null,atr6h:a>0?a:null,h1_tail:h1.slice(-24)} };
+}
+function note(st,decision,reason,at) { st.operational_decision={decision,reason,at}; }
 function buildContract(setup, input, events, now, facts=[]) {
   const env=classify(input,setup.bias,now,setup.label), bounds=zone(setup.entry_zone), check=factualCheck(setup,facts);
   let reason=check.issues[0] || (env.environment==='opposing'?'deterministic_structure_opposes_bias':null);
@@ -141,41 +158,42 @@ function buildContract(setup, input, events, now, facts=[]) {
   return { version:1,kind:CONTRACT,strategy,environment:env,decided_at:now,decision_hash:stableHash({env,bounds,sl,tp,bias:setup.bias,now}),
     eligible:!reason,reason,zone:bounds,planned_sl:sl,planned_tp:tp,decision_sl:sl,decision_tp:tp,planned_entry:entry,
     sessions:'london_or_new_york_iana_dst',factual_check:check,source_facts:facts,scenarios,
+    evidence_snapshot:evidenceSnapshot(input,events,now,setup.label),
     event_policy:'new_analysis_after_high_impact_release',min_rr:2 };
 }
-function cancel(st,reason,t) { st.status='canceled'; st.canceled_reason=reason;st.canceled_t=t*1000;st.canceled_detail=reason; }
+function cancel(st,reason,t) { st.status='canceled'; st.canceled_reason=reason;st.canceled_t=t*1000;st.canceled_detail=reason;note(st,'RELAKAN',reason,t*1000); }
 function evaluate(st,input,now,events=[]) {
   const c=st.operational_contract;
   if(st.entry_execution!==CONTRACT) return false;
-  if(!c) {st.status='invalid';st.execution_contract_error='operational_contract_missing';return true;}
+  if(!c) {st.status='invalid';st.execution_contract_error='operational_contract_missing';note(st,'DATA_BELUM_LENGKAP','operational_contract_missing',now);return true;}
   if(!['pending','open'].includes(st.status)) return true;
   if(!c.eligible) {cancel(st,c.reason||'operation_not_eligible',Math.floor(now/1000));return true;}
-  if(!['bullish','bearish'].includes(st.bias) || !c.zone || number(st.sl)!==c.planned_sl || number(st.tp)!==c.planned_tp) {st.status='invalid';st.execution_contract_error='operational_levels_changed';return true;}
+  if(!['bullish','bearish'].includes(st.bias) || !c.zone || number(st.sl)!==c.planned_sl || number(st.tp)!==c.planned_tp) {st.status='invalid';st.execution_contract_error='operational_levels_changed';note(st,'RELAKAN','operational_levels_changed',now);return true;}
   if(st.status==='pending') {
     const currentZone=zone(st.entry_zone);
-    if(!currentZone || currentZone.low!==c.zone.low || currentZone.high!==c.zone.high) {st.status='invalid';st.execution_contract_error='operational_zone_changed';return true;}
+    if(!currentZone || currentZone.low!==c.zone.low || currentZone.high!==c.zone.high) {st.status='invalid';st.execution_contract_error='operational_zone_changed';note(st,'RELAKAN','operational_zone_changed',now);return true;}
   }
   const all=rows(input,3600,now), sign=st.bias==='bullish'?1:-1;
-  if(hasConflictingDuplicates(input)) {st.operation_wait_reason='duplicate_conflict';return true;}
+  if(hasConflictingDuplicates(input)) {st.operation_wait_reason='duplicate_conflict';note(st,'DATA_BELUM_LENGKAP','duplicate_conflict',now);return true;}
   const start=Math.max(st.level_set_at||st.ts,c.decided_at,st.entry_wait_until||0);
-  if(st.status==='pending' && all[0]?.t*1000>start+86400000) {st.status='stale';return true;}
+  if(st.status==='pending' && all[0]?.t*1000>start+86400000) {st.status='stale';note(st,'RELAKAN','stale_candle_history',now);return true;}
   const related=relevantEvents(events,st.label);
   // Kalender kosong bukan bukti bahwa risiko event tidak ada.
   if(st.status==='pending' && (!Array.isArray(events)||!events.length)) {
-    st.operation_wait_reason='calendar_unavailable';
-    if(now-st.ts>Math.max(2,st.horizon_days||5)*1.5*86400000) st.status='expired';
+    st.operation_wait_reason='calendar_unavailable';note(st,'DATA_BELUM_LENGKAP','calendar_unavailable',now);
+    if(now-st.ts>Math.max(2,st.horizon_days||5)*1.5*86400000) {st.status='expired';note(st,'RELAKAN','expired_without_calendar',now);}
     return true;
   }
   if(st.status==='pending' && related.some(e=>!Number.isFinite(eventTime(e)) && (!e.date || (Date.parse(e.date+'T00:00:00+07:00')<=now+Math.max(2,st.horizon_days||5)*86400000 && Date.parse(e.date+'T23:59:59+07:00')>=c.decided_at)))) {
-    st.operation_wait_reason='relevant_event_time_unknown';
-    if(now-st.ts>Math.max(2,st.horizon_days||5)*1.5*86400000) st.status='expired';
+    st.operation_wait_reason='relevant_event_time_unknown';note(st,'DATA_BELUM_LENGKAP','relevant_event_time_unknown',now);
+    if(now-st.ts>Math.max(2,st.horizon_days||5)*1.5*86400000) {st.status='expired';note(st,'RELAKAN','expired_event_time_unknown',now);}
     return true;
   }
   if(st.status==='pending') {
     for(let i=0;i<all.length;i++) {
       const bar=all[i]; if(bar.t*1000<start) continue;
       if(i && hasUnexpectedGap(all[i-1],bar,st.label)) {
-        st.operation_wait_reason='intraday_candle_gap'; return true;
+        st.operation_wait_reason='intraday_candle_gap';note(st,'DATA_BELUM_LENGKAP','intraday_candle_gap',now); return true;
       }
       const end=(bar.t+3600)*1000;
       const intervening=related.find(e=>{const t=eventTime(e);return t>c.decided_at && t<=end;});
@@ -191,7 +209,7 @@ function evaluate(st,input,now,events=[]) {
       // tidak dipakai untuk trigger, ATR atau outcome sebelum candle selesai.
       const next=normalizeCandles((input||[]).filter(r=>r && ['t','o','h','l','c'].every(k=>number(r[k])!=null)))
         .find(r=>r.t===bar.t+3600 && r.t*1000<=now);
-      if(!next) {st.operation_wait_reason='next_h1_open_unavailable';continue;}
+      if(!next) {st.operation_wait_reason='next_h1_open_unavailable';note(st,'DATA_BELUM_LENGKAP','next_h1_open_unavailable',now);continue;}
       const fill=next.o;
       let sl=c.planned_sl,tp=c.planned_tp;
       if(c.strategy==='choppy') {sl=fill-sign*a;tp=fill+sign*2*a;if(tp>c.environment.high||tp<c.environment.low)continue;}
@@ -202,15 +220,20 @@ function evaluate(st,input,now,events=[]) {
       st.original_entry_zone=st.entry_zone;st.entry_zone=String(fill);st.sl=String(sl);st.tp=String(tp);
       st.initial_sl=sl;st.initial_tp=tp;st.initial_risk=risk;st.trigger_candle={...bar};
       st.operational_status='open';st.excursion_basis='closed_H1_extremes_intrabar_order_unknown';
+      note(st,'ENTRY','closed_h1_rejection_in_session',next.t*1000);
       st.operational_contract={...c,planned_sl:sl,planned_tp:tp,filled_at:next.t};
       delete st.operation_wait_reason;break;
     }
-    if(st.status==='pending' && now-st.ts>Math.max(2,st.horizon_days||5)*1.5*86400000) st.status='expired';
+    if(st.status==='pending') {
+      const wait=st.operation_wait_reason;
+      note(st,['calendar_unavailable','relevant_event_time_unknown','intraday_candle_gap','next_h1_open_unavailable','duplicate_conflict'].includes(wait)?'DATA_BELUM_LENGKAP':'TUNGGU',wait||'awaiting_closed_h1_rejection',now);
+      if(now-st.ts>Math.max(2,st.horizon_days||5)*1.5*86400000) {st.status='expired';note(st,'RELAKAN','expired_without_trigger',now);}
+    }
   }
   if(st.status==='open') {
     const fill=number(st.filled_price),sl=number(st.initial_sl),tp=number(st.initial_tp),risk=number(st.initial_risk);
     if(!(risk>0)||fill==null||sl==null||tp==null) {st.status='invalid';return true;}
-    if(all[0]?.t>st.filled_t) {st.operation_wait_reason='fill_history_missing';return true;}
+    if(all[0]?.t>st.filled_t) {st.operation_wait_reason='fill_history_missing';note(st,'DATA_BELUM_LENGKAP','fill_history_missing',now);return true;}
     let managedSl=sl,managedDone=false;
     for(const bar of all.filter(b=>b.t>=st.filled_t)) {
       if(st.intervention?.type==='close_early' && st.intervention.t<=bar.t*1000) managedDone=true;
