@@ -55,10 +55,20 @@ const SPREAD = {
   USDCAD: 0.00018, USDCHF: 0.00016, USDJPY: 0.014,
 };
 
+// Select executable instruments after ranking all eight currencies.
+const allowedPairs = process.env.CS_ALLOWED_PAIRS
+  ? new Set(process.env.CS_ALLOWED_PAIRS.split(',').map(s => s.trim().toUpperCase()))
+  : new Set(PAIRS);
+for (const pair of allowedPairs) {
+  if (!PAIRS.includes(pair)) throw Error('Unsupported CS_ALLOWED_PAIRS symbol: ' + pair);
+}
+if (process.env.CS_ALLOWED_PAIRS && !process.env.CS_TAG) throw Error('Set CS_TAG for a restricted instrument run');
+
 const CONFIG = Object.freeze({
   version: 1,
   period_start: START,
   score_mode: SCORE_MODE,
+  executable_pairs: [...allowedPairs],
   period_end: END,
   load_from: LOAD_FROM,
   cutoff_zone: ZONE,
@@ -464,6 +474,11 @@ function main() {
           if (!data.has(reversed)) { variant.no_fill += 1; variant.no_fill_reason.no_pair_data = (variant.no_fill_reason.no_pair_data || 0) + 1; continue; }
           symbol = reversed;
           sign = -1;
+        }
+        if (!allowedPairs.has(symbol)) {
+          variant.no_fill += 1;
+          variant.no_fill_reason.instrument_unavailable = (variant.no_fill_reason.instrument_unavailable || 0) + 1;
+          continue;
         }
         const pairData = data.get(symbol);
         const cutoffSec = Math.floor(cutoffMs / 1000);
