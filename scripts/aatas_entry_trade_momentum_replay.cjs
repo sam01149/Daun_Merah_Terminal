@@ -20,9 +20,7 @@ const { stableHash } = require('../api/_aatas_evidence');
 const ROOT = path.resolve(__dirname, '..');
 const H1_DIR = path.join(ROOT, '.cache', 'quiet-anchor', 'h1');
 const MACRO_FILE = path.join(ROOT, '.cache', 'macro-foundation-v2', 'normalized.json');
-const OUT_DIR = path.join(ROOT, '.cache', 'aatas-entry-trade-momentum', process.env.AJ_TAG || '');
-
-const PAIRS = [
+const ALL_PAIRS = [
   'AUDCAD', 'AUDCHF', 'AUDJPY', 'AUDNZD', 'AUDUSD',
   'CADCHF', 'CADJPY', 'CHFJPY',
   'EURAUD', 'EURCAD', 'EURCHF', 'EURGBP', 'EURJPY', 'EURNZD', 'EURUSD',
@@ -30,6 +28,10 @@ const PAIRS = [
   'NZDCAD', 'NZDCHF', 'NZDJPY', 'NZDUSD',
   'USDCAD', 'USDCHF', 'USDJPY',
 ];
+const PILOT_PAIRS = ['AUDNZD', 'CHFJPY', 'EURGBP', 'EURUSD'];
+const expanded = process.env.AJ_UNIVERSE === 'all';
+const PAIRS = expanded ? ALL_PAIRS : PILOT_PAIRS;
+const OUT_DIR = path.join(ROOT, '.cache', 'aatas-entry-trade-momentum', process.env.AJ_TAG || (expanded ? 'v2-expanded' : 'v2-pilot'));
 // Spread retail tipikal dalam satuan harga. BUKAN hasil ukur tick; laporan
 // menyatakan ini estimasi dan menguji sensitivitas 2x.
 const SPREAD = {
@@ -44,8 +46,10 @@ const SPREAD = {
 };
 
 const CONFIG = Object.freeze({
-  version: 1,
-  strategy_a: 'aatas_rejection_h1_v1_momentum',
+  version: 2,
+  universe: expanded ? '28_fx_pairs' : '4_fx_pilot_pairs',
+  macro_vintage: process.env.AJ_VINTAGE === 'observed' ? 'observed' : 'historical_proxy',
+  strategy_a: 'aatas_momentum_proxy',
   strategy_b: 'entry_trade_momentum_same_exit',
   strategy_c: 'entry_trade_momentum_1atr_2atr',
   period_start: process.env.AJ_START || '2025-01-01',
@@ -73,7 +77,9 @@ const CONFIG = Object.freeze({
 
 // ── util ─────────────────────────────────────────────────────────────────────
 const MS_H = 3600000;
-const num = value => (Number.isFinite(Number(value)) ? Number(value) : null);
+const HOUR_SECONDS = 3600;
+const KNOWN_VINTAGE_KINDS = new Set(['observed', 'historical_snapshot']);
+const num = value => (value != null && value !== '' && Number.isFinite(Number(value)) ? Number(value) : null);
 
 function readH1(pair) {
   const files = fs.readdirSync(H1_DIR).filter(name => name.startsWith(`${pair}-`) && name.endsWith('.csv.gz'));
@@ -144,19 +150,17 @@ function isWeekday(ms) {
   return day !== 0 && day !== 6;
 }
 
-function tzHour(ms, zone) {
-  return Number(new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', hourCycle: 'h23' }).format(new Date(ms)));
-}
-
 function cutoffTimes(allH1, fromIso, toIso) {
-  const zones = ['Europe/London', 'America/New_York'];
+  const zones = ['Europe/London', 'America/New_York'].map(zone => ({
+    zone, formatter: new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', hourCycle: 'h23' }),
+  }));
   const start = Date.parse(`${fromIso}T00:00:00Z`);
   const end = Date.parse(`${toIso}T00:00:00Z`);
   const times = [];
   for (let ms = start; ms <= end; ms += MS_H) {
     if (!isWeekday(ms)) continue;
-    for (const zone of zones) {
-      if (tzHour(ms, zone) !== 8) continue;
+    for (const { zone, formatter } of zones) {
+      if (Number(formatter.format(ms)) !== 8) continue;
       // Cutoff 08:00 lokal; zane dipakai untuk jejak, bukan aturan fill.
       times.push({ t: ms, zone });
     }
@@ -181,6 +185,8 @@ function loadMacro() {
       pillar: row.pillar,
       inverse: Boolean(row.inverse),
       time_ms: Number(row.time_ms),
+      observed_at: Date.parse(row.observed_at),
+      vintage_kind: row.vintage_kind,
       actual: Number(row.actual),
       forecast: num(row.forecast),
       previous: num(row.previous),
@@ -192,7 +198,7 @@ function loadMacro() {
 }
 
 function zscore(history, value) {
-  if (!history.length || !Number.isFinite(value)) return null;
+  if (history.length < CONFIG.macro_min_history || !Number.isFinite(value)) return null;
   const mean = history.reduce((s, n) => s + n, 0) / history.length;
   const variance = history.reduce((s, n) => s + (n - mean) ** 2, 0) / history.length;
   const sd = Math.sqrt(variance);
@@ -200,11 +206,14 @@ function zscore(history, value) {
   return Math.max(-CONFIG.macro_z_clip, Math.min(CONFIG.macro_z_clip, (value - mean) / sd));
 }
 
-function macroScoreAt(byCurrency, nowMs) {
+function macroScoreAt(byCurrency, nowMs, vintage = CONFIG.macro_vintage) {
   const scores = {};
   const detail = {};
   for (const [currency, list] of byCurrency) {
-    const known = list.filter(r => r.time_ms <= nowMs);
+    const known = list.filter(row => row.time_ms <= nowMs && (
+      vintage === 'historical_proxy' ||
+      (KNOWN_VINTAGE_KINDS.has(row.vintage_kind) && Number.isFinite(row.observed_at) && row.observed_at <= nowMs)
+    ));
     const latest = new Map();
     for (const r of known) latest.set(r.series, r);
     const byPillar = { growth: [], inflation: [] };
@@ -215,11 +224,11 @@ function macroScoreAt(byCurrency, nowMs) {
       if (past.length < CONFIG.macro_min_history) { fewHistory += 1; continue; }
       const sParts = [];
       if (row.forecast != null) {
-        const z = zscore(past.map(r => r.actual - r.forecast).filter(Number.isFinite), row.actual - row.forecast);
+        const z = zscore(past.filter(r => r.forecast != null).map(r => r.actual - r.forecast).filter(Number.isFinite), row.actual - row.forecast);
         if (z != null) sParts.push(z);
       }
       if (row.previous != null) {
-        const z = zscore(past.map(r => r.actual - r.previous).filter(Number.isFinite), row.actual - row.previous);
+        const z = zscore(past.filter(r => r.previous != null).map(r => r.actual - r.previous).filter(Number.isFinite), row.actual - row.previous);
         if (z != null) sParts.push(z);
       }
       if (!sParts.length) continue;
@@ -273,13 +282,18 @@ function pickLevel(h1, bias, nowClose, a) {
   return { level: level.price, level_t: level.t, target_t: target.t, zone, structural_target: target.price, planned_entry: level.price };
 }
 
-function buildPlan({ pair, cutoff, bias, candles, h6, h4, d1, macro, selection }) {
+function buildPlan({ pair, cutoff, bias, candles, h6, h4, d1, selection }) {
   const nowMs = cutoff.t;
   const h1Closed = closedBefore(candles, nowMs);
   const plan = {
     pair, cutoff_t: Math.floor(cutoff.t / 1000), session: cutoff.zone, bias, macro_score_diff: selection.diff,
     macro_selected: selection.selected, reasons: [], environment: null, atr6_at_cutoff: null,
   };
+  if (!bias) {
+    plan.environment = selection.diff == null ? 'unknown' : 'neutral';
+    plan.reasons.push(selection.diff == null ? 'macro_evidence_unavailable' : 'macro_direction_neutral');
+    return plan;
+  }
   if (!h1Closed.length) { plan.reasons.push('no_candles'); return plan; }
   if (nowMs - (h1Closed.at(-1).t + 3600) * 1000 > 3 * MS_H) { plan.reasons.push('h1_stale'); return plan; }
   const a = atrAsOf(h6, h1Closed.at(-1).t + 3600);
@@ -325,26 +339,33 @@ function buildPlan({ pair, cutoff, bias, candles, h6, h4, d1, macro, selection }
 }
 
 const TRIGGER_STATS = { touched: 0, session: 0, rejected: 0, body: 0, next: 0, wick: 0, rr: 0, fired: 0, body_ratios: [] };
+const sessionByHour = new Map();
 
-function scanTrigger(plan, candles, h6) {
+function replaySessionAllowed(time) {
+  if (!sessionByHour.has(time)) sessionByHour.set(time, sessionAllowed(time));
+  return sessionByHour.get(time);
+}
+
+function scanTrigger(plan, candles, h6, exitMode, stats = null) {
   const sign = plan.bias === 'bullish' ? 1 : -1;
   const start = plan.cutoff_t;
   const horizon = plan.cutoff_t + CONFIG.horizon_days * 86400;
   const fromIdx = lastIndexAtOrBefore(candles, start * 1000, 3600) + 1;
   const toIdx = lastIndexAtOrBefore(candles, horizon * 1000, 3600);
-  const bars = toIdx < fromIdx ? [] : candles.slice(fromIdx, toIdx + 1);
-  if (!bars.length) return { status: 'no_candles', reason: 'missing_coverage' };
-  if (bars[0].t - start > 2 * MS_H) return { status: 'aborted', reason: 'initial_gap_candle_coverage' };
+  if (toIdx < fromIdx) return { status: 'no_candles', reason: 'missing_coverage' };
+  if (candles[fromIdx].t - start >= HOUR_SECONDS) return { status: 'aborted', reason: 'initial_gap_candle_coverage' };
   let previous = null;
-  for (const bar of bars) {
+  for (let index = fromIdx; index <= toIdx; index += 1) {
+    const bar = candles[index];
     const barEnd = bar.t + 3600;
-    if (previous && bar.t - previous.t > 2 * MS_H) return { status: 'aborted', reason: 'intraday_candle_gap' };
+    const gap = previous ? bar.t - previous.t : 0;
+    if (gap > HOUR_SECONDS && gap < 48 * HOUR_SECONDS) return { status: 'aborted', reason: 'intraday_candle_gap' };
     previous = bar;
     const touch = bar.l <= plan.zone.high && bar.h >= plan.zone.low;
     if (!touch) continue;
-    TRIGGER_STATS.touched += 1;
-    if (!sessionAllowed(bar.t) || !sessionAllowed(bar.t + 3600)) continue;
-    TRIGGER_STATS.session += 1;
+    if (stats) stats.touched += 1;
+    if (!replaySessionAllowed(bar.t) || !replaySessionAllowed(barEnd)) continue;
+    if (stats) stats.session += 1;
     const a = atrAsOf(h6, barEnd);
     if (!a) return { status: 'aborted', reason: 'atr6h_missing_at_trigger' };
     const body = Math.abs(bar.c - bar.o);
@@ -352,24 +373,29 @@ function scanTrigger(plan, candles, h6) {
       ? bar.o > plan.zone.high && bar.c > plan.zone.high && bar.c > bar.o
       : bar.o < plan.zone.low && bar.c < plan.zone.low && bar.c < bar.o;
     if (!rejected) continue;
-    TRIGGER_STATS.rejected += 1;
-    TRIGGER_STATS.body_ratios.push(Math.round((body / a) * 100) / 100);
+    if (stats) {
+      stats.rejected += 1;
+      stats.body_ratios.push(Math.round((body / a) * 100) / 100);
+    }
     if (body < CONFIG.body_min_atr * a - 1e-12 || body > CONFIG.body_max_atr * a + 1e-12) continue;
-    TRIGGER_STATS.body += 1;
-    const next = candles.find(c => c.t === bar.t + 3600);
-    if (!next) continue;
-    TRIGGER_STATS.next += 1;
+    if (stats) stats.body += 1;
+    const next = candles[index + 1];
+    if (next?.t !== barEnd) continue;
+    if (stats) stats.next += 1;
     const fill = next.o;
-    // Stop struktural: 0,25 ATR6 di belakang wick pemicu (kontrak A/B).
-    const sl = sign === 1 ? bar.l - 0.25 * a : bar.h + 0.25 * a;
+    const wick = sign === 1 ? bar.l : bar.h;
+    const sl = exitMode === 'atr' ? fill - sign * a : wick - sign * CONFIG.stop_buffer_atr * a;
+    const tp = exitMode === 'atr' ? fill + sign * CONFIG.target_r * a : plan.structural_target;
     const risk = sign * (fill - sl);
-    const tp = plan.structural_target;
     const reward = sign * (tp - fill);
-    if (!(risk > 0)) continue;
-    TRIGGER_STATS.wick += 1;
+    if (!(risk > 0) || !(sign * (wick - sl) > 0)) continue;
+    if (stats) stats.wick += 1;
+    if (exitMode === 'atr' && sign * (plan.structural_target - tp) < -1e-12) continue;
     if (!(reward > 0) || reward / risk < CONFIG.min_rr - 1e-9) continue;
-    TRIGGER_STATS.rr += 1;
-    TRIGGER_STATS.fired += 1;
+    if (stats) {
+      stats.rr += 1;
+      stats.fired += 1;
+    }
     return {
       status: 'trigger', bar_t: bar.t, filled_t: next.t, fill, atr6: a,
       trigger_low: bar.l, trigger_high: bar.h,
@@ -403,7 +429,8 @@ function allocate(triggers) {
     const now = t.filled_t;
     for (let i = open.length - 1; i >= 0; i -= 1) {
       const pos = open[i];
-      if (pos.closed_t == null || pos.closed_t <= now) open.splice(i, 1);
+      // closed_t identifies the bar, whose intrabar outcome is known at close.
+      if (pos.closed_t != null && pos.closed_t + HOUR_SECONDS <= now) open.splice(i, 1);
     }
     const blocked = legs.some(leg => open.filter(p => p.legs.includes(leg)).length >= CONFIG.max_pairs_per_currency);
     if (blocked) { t.blocked_by_exposure = true; continue; }
@@ -415,7 +442,7 @@ function allocate(triggers) {
 
 // ── agregasi ─────────────────────────────────────────────────────────────────
 function summarize(arm) {
-  const triggered = arm.plans.filter(p => p.trigger);
+  const triggered = arm.plans.filter(p => p.trigger?.status === 'trigger');
   const kept = arm.trades;
   const closed = kept.filter(t => t.status === 'tp' || t.status === 'sl');
   const withCost = closed.map(t => ({ ...t, net_r: t.gross_r - t.cost_r, net_r_double: t.gross_r - 2 * t.cost_r }));
@@ -495,23 +522,25 @@ function main() {
       let diff = null, bias = null, selected = false;
       if (sBase != null && sQuote != null) {
         diff = sBase - sQuote;
-        if (Math.abs(diff) >= CONFIG.macro_diff_threshold) {
+        if (diff !== 0) {
           bias = diff > 0 ? 'bullish' : 'bearish';
-          selected = true;
-        } else {
-          bias = diff > 0 ? 'bullish' : 'bearish';
+          selected = Math.abs(diff) >= CONFIG.macro_diff_threshold;
         }
       }
       const { h1, h4, d1, h6 } = data.get(pair);
-      const plan = buildPlan({ pair, cutoff, bias, candles: h1, h4, d1, h6, macro: scores, selection: { diff, selected } });
+      const plan = buildPlan({ pair, cutoff, bias, candles: h1, h4, d1, h6, selection: { diff, selected } });
       plan.macro_detail = { base, quote, score_base: sBase, score_quote: sQuote, coverage: { base: detail[base], quote: detail[quote] } };
-      if (plan.environment === 'trend' && plan.zone) plan.trigger = scanTrigger(plan, h1, h6);
+      if (plan.environment === 'trend' && plan.zone) {
+        plan.triggers = { structural: scanTrigger(plan, h1, h6, 'structural', TRIGGER_STATS) };
+        if (selected) plan.triggers.atr = scanTrigger(plan, h1, h6, 'atr');
+      }
       plans.push(plan);
     }
   }
 
   const buildArm = ({ id, requiresMacroSelection, exitMode }) => {
-    const eligiblePool = plans.filter(p => p.environment === 'trend')
+    const armPlans = plans.map(plan => ({ ...plan, trigger: plan.triggers?.[exitMode] }));
+    const eligiblePool = armPlans.filter(p => p.environment === 'trend')
       .filter(p => !requiresMacroSelection || p.macro_selected)
       .filter(p => p.trigger && p.trigger.status === 'trigger')
       .sort((a, b) => a.cutoff_t - b.cutoff_t);
@@ -527,54 +556,40 @@ function main() {
     const trades = [];
     for (const plan of pool) {
       const t = plan.trigger;
-      let sl = t.sl, tp = t.tp, mode = 'structural';
-      if (exitMode === 'atr') {
-        const sign = plan.bias === 'bullish' ? 1 : -1;
-        sl = t.fill - sign * t.atr6;
-        tp = t.fill + sign * CONFIG.target_r * t.atr6;
-        // SL 1 ATR harus melindungi wick pemicu; jika tidak, pemicu dilewati.
-        if (sign === 1 ? sl >= t.trigger_low : sl <= t.trigger_high) {
-          trades.push({ pair: plan.pair, filled_t: t.filled_t, closed_t: t.filled_t, status: 'skipped', skip_reason: 'wick_not_inside_1atr_sl' });
-          continue;
-        }
-        mode = 'atr';
-      }
+      const { sl, tp } = t;
       const outcome = simulateOutcome(plan.bias, t.fill, sl, tp, data.get(plan.pair).h1, t.filled_t);
       const spread = SPREAD[plan.pair];
       const cost_r = spread == null || !(outcome.risk > 0) ? null : spread / outcome.risk;
       trades.push({
-        pair: plan.pair, bias: plan.bias, cutoff_t: plan.cutoff_t, filled_t: t.filled_t, closed_t: outcome.closed_t,        fill: t.fill, sl, tp, rr: Math.abs(tp - t.fill) / Math.abs(t.fill - sl), stop_mode: mode,
+        pair: plan.pair, bias: plan.bias, cutoff_t: plan.cutoff_t, filled_t: t.filled_t, closed_t: outcome.closed_t,
+        fill: t.fill, sl, tp, rr: Math.abs(tp - t.fill) / Math.abs(t.fill - sl), stop_mode: exitMode,
         status: outcome.status, gross_r: outcome.gross_r ?? null, risk: outcome.risk, cost_r,
         atr6_at_trigger: t.atr6,
       });
     }
-    const skippedWick = trades.filter(t => t.status === 'skipped');
-    const tradable = trades.filter(t => t.status !== 'skipped');
-    const kept = allocate(tradable.map(t => ({ ...t })));
+    const kept = allocate(trades.map(t => ({ ...t })));
     const keptIds = new Set(kept.map(t => `${t.pair}|${t.filled_t}|${t.cutoff_t}`));
-    const blocked = tradable.filter(t => !keptIds.has(`${t.pair}|${t.filled_t}|${t.cutoff_t}`));
+    const blocked = trades.filter(t => !keptIds.has(`${t.pair}|${t.filled_t}|${t.cutoff_t}`));
     const arm = {
       id, requiresMacroSelection,
-      plans: plans.map(p => ({ ...p, trigger: p.trigger && { ...p.trigger } })),
+      plans: armPlans,
       trades: kept,
-      skipped_wick: skippedWick.length,
       blocked_by_exposure: blocked.length,
     };
     const summary = summarize(arm);
     summary.deduped_opportunities = eligiblePool.length - pool.length;
-    summary.trigger_reasons = plans.reduce((acc, p) => {
+    summary.trigger_reasons = armPlans.reduce((acc, p) => {
       if (!p.trigger) return acc;
       const key = p.trigger.status === 'trigger' ? 'trigger' : (p.trigger.reason || p.trigger.status);
       acc[key] = (acc[key] || 0) + 1;
       return acc;
     }, {});
-    summary.skipped_wick = skippedWick.length;
     summary.blocked_by_exposure = blocked.length;
     summary.trades = kept.length + blocked.length;
-    return { summary, trades: [...kept.map(t => ({ ...t, allocated: true })), ...blocked.map(t => ({ ...t, allocated: false })), ...skippedWick] };
+    return { summary, trades: [...kept.map(t => ({ ...t, allocated: true })), ...blocked.map(t => ({ ...t, allocated: false }))] };
   };
 
-  const armA = buildArm({ id: 'A_aatas_current', requiresMacroSelection: false, exitMode: 'structural' });
+  const armA = buildArm({ id: CONFIG.strategy_a, requiresMacroSelection: false, exitMode: 'structural' });
   const armB = buildArm({ id: 'B_entry_trade_selection', requiresMacroSelection: true, exitMode: 'structural' });
   const armC = buildArm({ id: 'C_entry_trade_1atr_2atr', requiresMacroSelection: true, exitMode: 'atr' });
 
@@ -587,6 +602,12 @@ function main() {
     runtime_seconds: Math.round((Date.now() - started) / 100) / 10,
     config: CONFIG,
     config_hash: stableHash(CONFIG, 16),
+    limitations: [
+      'Arms use a proxy for stored AATAS decisions and levels.',
+      'High-impact calendar and bank policy inputs are absent.',
+      'Historical proxy mode does not prove macro vintages available at decision time.',
+      'Spreads are estimates. Unknown outcomes are excluded from realized R.',
+    ],
     data: {
       candles: { source: '.cache/quiet-anchor/h1 (Dukascopy H1 cache)', pairs: PAIRS.length, from: '2024-01-01', to: dataEnd },
       macro: { source: '.cache/macro-foundation-v2/normalized.json', rows: [...macroByCurrency.values()].reduce((s, l) => s + l.length, 0), currencies: [...macroByCurrency.keys()].sort(), pillars: ['growth', 'inflation'] },
@@ -634,4 +655,5 @@ function main() {
   console.log(JSON.stringify({ runtime_seconds: report.runtime_seconds, cutoffs: cutoffs.length, data_end: dataEnd, arms: report.arms, trigger_stats: { ...TRIGGER_STATS, body_ratios: undefined }, body_ratio_quantiles: bodyRatio }, null, 2));
 }
 
-main();
+if (require.main === module) main();
+module.exports = { allocate, scanTrigger, macroScoreAt };
