@@ -555,3 +555,11 @@ Implikasi untuk Daun Merah: setiap perubahan kebijakan AATAS harus dicatat sebag
 3. SL lebih lebar harus dibandingkan dengan ukuran posisi lebih kecil pada risiko uang tetap. Hasil paper portofolio tidak boleh dipakai untuk menetapkan ATR multiplier optimal tanpa pengujian instrumen dan horizon yang sesuai.
 4. Bandingkan keuntungan bersih, biaya, kerugian maksimum, dan hilangnya winner, bukan win rate saja. Tetapkan sedikit kandidat sebelum uji; validasi terpisah secara waktu dan hindari kebocoran trade yang tumpang tindih. Tidak ada klaim telah menjalankan CSCV hanya karena mengutip paper.
 5. Rujukan ini mendukung mekanisme yang serupa, **bukan penelitian persis atas konfigurasi LLM/pair/rule proyek atau bukti bahwa sistem akan profit**. Seluruh angka histori dan eksperimen internal berada di `professional_llm_trader/riset.md` S367, tidak disalin ke daftar pustaka.
+
+## Ekspektasi pertumbuhan AS dalam Survey of Professional Forecasters
+
+| Sumber | Tipe | Temuan inti dan implikasi |
+|---|---|---|
+| Federal Reserve Bank of Philadelphia, *Survey of Professional Forecasters*, [median forecasts](https://www.philadelphiafed.org/surveys-and-data/real-time-data-research/median-forecasts), [jadwal publikasi historis](https://www.philadelphiafed.org/-/media/frbp/assets/surveys-and-data/survey-of-professional-forecasters/spf-release-dates.txt) | Method | Bank menerbitkan ramalan per kuartal dan tanggal rilis publik tiap survei. Gunakan tanggal publikasi untuk menentukan kapan sinyal tersedia, lalu bandingkan target kuartal yang sama pada dua survei berturutan. |
+
+**Implikasi untuk Daun Merah.** Perubahan konsensus pertumbuhan AS dapat diukur tanpa memakai realisasi PDB yang sudah direvisi. Hasil trading atas sumber ini berada di riset Professional LLM Trader.
