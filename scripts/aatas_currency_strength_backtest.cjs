@@ -34,6 +34,8 @@ const END = process.env.CS_END || null;
 const LOAD_FROM = process.env.CS_LOAD_FROM || (START <= '2024-01-01' ? '2023-01-01' : '2024-06-01');
 const TAG = process.env.CS_TAG || (START === '2025-01-01' ? '' : `-${START.slice(0, 4)}`);
 const SCORE_MODE = process.env.CS_SCORE_MODE || 'full';
+const macroFile = process.env.CS_MACRO_FILE;
+if (macroFile && !process.env.CS_TAG) throw Error('Set CS_TAG for an alternative macro archive');
 if (!['full', 'previous_only'].includes(SCORE_MODE)) throw Error('CS_SCORE_MODE must be full or previous_only');
 const OUT_DIR = path.join(ROOT, '.cache', 'aatas-entry-trade-momentum', `currency-backtest${TAG}${process.env.CS_ZONE === 'ny' ? '-ny' : ''}${SCORE_MODE === 'full' ? '' : '-previous-only'}`);
 const PAIRS = [
@@ -68,6 +70,7 @@ const CONFIG = Object.freeze({
   version: 1,
   period_start: START,
   score_mode: SCORE_MODE,
+  ...(macroFile ? { macro_file: path.relative(ROOT, path.resolve(macroFile)) } : {}),
   executable_pairs: [...allowedPairs],
   period_end: END,
   load_from: LOAD_FROM,
@@ -405,7 +408,7 @@ function summarize(trades) {
 }
 
 function main() {
-  const byCurrency = rank.loadMacro();
+  const byCurrency = rank.loadMacro(macroFile);
   if (SCORE_MODE === 'previous_only') {
     for (const rows of byCurrency.values()) {
       for (const row of rows) row.forecast = null;
