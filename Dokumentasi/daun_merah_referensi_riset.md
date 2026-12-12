@@ -563,3 +563,11 @@ Implikasi untuk Daun Merah: setiap perubahan kebijakan AATAS harus dicatat sebag
 | Federal Reserve Bank of Philadelphia, *Survey of Professional Forecasters*, [median forecasts](https://www.philadelphiafed.org/surveys-and-data/real-time-data-research/median-forecasts), [jadwal publikasi historis](https://www.philadelphiafed.org/-/media/frbp/assets/surveys-and-data/survey-of-professional-forecasters/spf-release-dates.txt) | Method | Bank menerbitkan ramalan per kuartal dan tanggal rilis publik tiap survei. Gunakan tanggal publikasi untuk menentukan kapan sinyal tersedia, lalu bandingkan target kuartal yang sama pada dua survei berturutan. |
 
 **Implikasi untuk Daun Merah.** Perubahan konsensus pertumbuhan AS dapat diukur tanpa memakai realisasi PDB yang sudah direvisi. Hasil trading atas sumber ini berada di riset Professional LLM Trader.
+
+## Penetapan kurs USD/JPY di Tokyo
+
+| Sumber | Tipe | Temuan dan implikasi |
+|---|---|---|
+| Takatoshi Ito & Masahiro Yamada (2017), *Journal of International Economics*, [Puzzles in the Tokyo fixing in the forex market: Order imbalances and Bank pricing](https://www.sciencedirect.com/science/article/abs/pii/S0022199617301204) | Method | Pesanan nasabah sebelum penetapan kurs cenderung membeli dolar. Studi membedakan kurs bank yang diumumkan kepada nasabah dari transaksi antarbank. Riset auto-entry harus memeriksa harga yang dapat diperdagangkan, waktu masuk sesudah publikasi, spread dan komisi. |
+
+**Implikasi untuk Daun Merah.** Kalender hari kerja dan data per menit atau tick diperlukan untuk menguji jendela 09.55 waktu Tokyo. Hasil pengujian lokal berada di riset Professional LLM Trader.
