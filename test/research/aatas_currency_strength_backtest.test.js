@@ -4,6 +4,19 @@ const bt = require('../../scripts/aatas_currency_strength_backtest.cjs');
 
 const bar = (t, o, h, l, c) => ({ t, o, h, l, c });
 
+test('gap pembukaan melewati stop atau target dieksekusi sebelum sisa candle', () => {
+  for (const sign of [1, -1]) {
+    const first = bar(0, 100, 100.5, 99.5, 100);
+    for (const [move, expected] of [[-3, -3], [3, 2]]) {
+      const next = bar(3600, 100 + sign * move, 104, 96, 100);
+      const trade = bt.simulate({ candles: [first, next], entryIndex: 0, sign, atr: 1, spread: 0.1 });
+      assert.equal(trade.gross_r, expected);
+      assert.equal(trade.net_r, expected - 0.1);
+      assert.equal(trade.ambiguous, 0);
+    }
+  }
+});
+
 test('kandidat mengikuti jumlah mata uang kuat dan lemah yang diminta', () => {
   const rows = ['JPY', 'NZD', 'CAD', 'GBP', 'AUD', 'EUR', 'USD', 'CHF']
     .map((currency, i) => ({ currency, score: 1 - i * 0.2, rank: i + 1 }));

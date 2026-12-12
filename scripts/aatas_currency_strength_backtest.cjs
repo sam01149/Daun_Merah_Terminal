@@ -185,18 +185,23 @@ function simulate({ candles, entryIndex, sign, atr: atrValue, spread, stopAtr = 
     const hitSl = sign === 1 ? bar.l <= sl : bar.h >= sl;
     const hitTp = sign === 1 ? bar.h >= tp : bar.l <= tp;
     if (hitSl || hitTp) {
-      if (hitSl && hitTp) ambiguous = 1;
-      const outcome = hitSl ? 'sl' : 'tp';
-      const gross = outcome === 'tp' ? targetR : -1;
+      const openedPastTarget = sign * (bar.o - tp) >= 0;
+      const openedPastStop = sign * (bar.o - sl) <= 0;
+      if (hitSl && hitTp && !openedPastStop && !openedPastTarget) ambiguous = 1;
+      const outcome = hitSl && !openedPastTarget ? 'sl' : 'tp';
+      // A stop crossed at the open fills at the first available price.
+      const stopReturn = Math.min(-1, sign * (bar.o - fill) / risk);
+      const gross = outcome === 'tp' ? targetR : stopReturn;
       return { fill, sl, tp, entry_t: fillCandle.t, exit_t: bar.t, outcome: ambiguous ? 'sl' : outcome, ambiguous, bars: i - entryIndex + 1,
-        gross_r: ambiguous ? -1 : gross, net_r: (ambiguous ? -1 : gross) - spread / risk, stress_r: (ambiguous ? -1 : gross) - (2 * spread) / risk, timeout: false };
+        gross_r: gross, net_r: gross - spread / risk, stress_r: gross - (2 * spread) / risk, timeout: false };
     }
   }
   const last = candles[Math.min(candles.length - 1, entryIndex + maxBars - 1)];
   if (!last) return null;
   const gross = sign * (last.c - fill) / risk;
   return { fill, sl, tp, entry_t: fillCandle.t, exit_t: last.t, outcome: 'timeout', ambiguous: 0, bars: Math.min(maxBars, candles.length - entryIndex),
-    gross_r: gross, net_r: gross - spread / risk, stress_r: gross - (2 * spread) / risk, timeout: true };
+    gross_r: gross, net_r: gross - spread / risk, stress_r: gross - (2 * spread) / risk, timeout: true,
+    archive_end: candles.length - entryIndex < maxBars };
 }
 
 // Arah saja, tanpa stop/target/biaya: apakah pair yang skornya lebih tinggi
@@ -376,9 +381,12 @@ function summarize(trades) {
     mean_r: mean,
     median_r: trades.length ? [...trades.map(t => t.net_r)].sort((a, b) => a - b)[Math.floor(trades.length / 2)] : null,
     ci95_mean: bootstrapMean(trades),
+    ci95_mean_stress_2x: bootstrapMean(trades.map(t => ({ ...t, net_r: t.stress_r }))),
     net_r_without_best: withoutBest,
     ambiguous_same_bar: trades.filter(t => t.ambiguous).length,
     timeout: trades.filter(t => t.timeout).length,
+    archive_end: trades.filter(t => t.archive_end).length,
+    net_r_excluding_archive_end: trades.reduce((sum, t) => sum + (t.archive_end ? 0 : t.net_r), 0),
     by_year: byYear,
   };
 }
@@ -437,7 +445,8 @@ function main() {
       let openedToday = 0;
       for (const candidate of candidates) {
         const [base, quote] = pairCurrencies(candidate.pair);
-        if ((busy.get(base) || 0) > cutoffMs || (busy.get(quote) || 0) > cutoffMs) { variant.skipped_exposure += 1; continue; }
+        // exit_t labels the start of the H1 bar. Its outcome is only known at close.
+        if ((busy.get(base) ?? -Infinity) + HOUR * 1000 > cutoffMs || (busy.get(quote) ?? -Infinity) + HOUR * 1000 > cutoffMs) { variant.skipped_exposure += 1; continue; }
         // Sisi terkuat bisa menjadi quote (mis. JPY kuat vs CHF). Bila pair
         // terbalik yang tersedia, jual pair itu: instrumen dan ATR sama, arah
         // berlawanan. Tidak ada pembalikan harga timbal balik yang dihitung.
