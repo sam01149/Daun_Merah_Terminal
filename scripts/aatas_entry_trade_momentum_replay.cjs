@@ -5,7 +5,7 @@
  *
  * Baca-saja. Tidak menyentuh Redis, tidak memanggil AI, tidak menulis log
  * produksi, tidak membuka jeda, tidak mengirim order. Semua input berasal dari
- * cache lokal: candle bid H1 dari HistData M1 (`.cache/quiet-anchor/h1`) dan rilis makro
+ * cache lokal: candle bid H1 dari HistData M1 (`.cache/quiet-anchor/h1/aligned-v1`) dan rilis makro
  * bernomor waktu (`.cache/macro-foundation-v2/normalized.json`).
  *
  * Aturan dibekukan di CONFIG di bawah. Lihat laporan untuk batas metode.
@@ -18,7 +18,7 @@ const { structure, sessionAllowed } = require('../api/_aatas_operational_entry')
 const { stableHash } = require('../api/_aatas_evidence');
 
 const ROOT = path.resolve(__dirname, '..');
-const H1_DIR = path.join(ROOT, '.cache', 'quiet-anchor', 'h1');
+const { readAlignedH1 } = require('./aatas_aligned_h1.cjs');
 const MACRO_FILE = path.join(ROOT, '.cache', 'macro-foundation-v2', 'normalized.json');
 const LEDGER_FILE = path.join(ROOT, '.cache', 'redis-recovery', '2026-12-05T07-15-50-689Z', 'reconciled.json');
 const ALL_PAIRS = [
@@ -33,7 +33,6 @@ const PILOT_PAIRS = ['AUDNZD', 'CHFJPY', 'EURGBP', 'EURUSD'];
 const expanded = process.env.AJ_UNIVERSE === 'all';
 const PAIRS = expanded ? ALL_PAIRS : PILOT_PAIRS;
 const OUT_DIR = path.join(ROOT, '.cache', 'aatas-entry-trade-momentum', process.env.AJ_TAG || (expanded ? 'v2-expanded' : 'v2-pilot'));
-const CANDLE_CACHE_DIR = path.join(ROOT, '.cache', 'aatas-entry-trade-momentum', 'candles');
 // Spread retail tipikal dalam satuan harga. BUKAN hasil ukur tick; laporan
 // menyatakan ini estimasi dan menguji sensitivitas 2x.
 const SPREAD = {
@@ -141,36 +140,6 @@ function bootstrapMeanCI(values, iterations = 2000, seed = 0x5eed) {
     mean: list.reduce((s, n) => s + n, 0) / list.length,
     ci95: [means[Math.floor(0.025 * (means.length - 1))], means[Math.floor(0.975 * (means.length - 1))]],
   };
-}
-
-function readH1(pair) {
-  const fromMs = Date.parse(`${CONFIG.load_from}T00:00:00Z`);
-  const cacheFile = path.join(CANDLE_CACHE_DIR, `${pair}.json.gz`);
-  let bars = null;
-  if (process.env.AJ_CANDLE_CACHE !== 'off' && fs.existsSync(cacheFile)) {
-    try { bars = JSON.parse(zlib.gunzipSync(fs.readFileSync(cacheFile)).toString('utf8')); } catch { bars = null; }
-  }
-  if (!Array.isArray(bars)) {
-    const files = fs.readdirSync(H1_DIR).filter(name => name.startsWith(`${pair}-`) && name.endsWith('.csv.gz'));
-    const byT = new Map();
-    for (const name of files) {
-      const text = zlib.gunzipSync(fs.readFileSync(path.join(H1_DIR, name))).toString('utf8');
-      for (const line of text.split(/\r?\n/)) {
-        if (!line) continue;
-        const [iso, o, h, l, c] = line.split(',');
-        const t = Math.floor(Date.parse(iso) / 1000);
-        if (!Number.isFinite(t)) continue;
-        if (t * 1000 < Date.parse('2013-01-01T00:00:00Z')) continue;
-        const candle = { t, o: Number(o), h: Number(h), l: Number(l), c: Number(c) };
-        if (![candle.o, candle.h, candle.l, candle.c].every(Number.isFinite)) continue;
-        byT.set(t, candle);
-      }
-    }
-    bars = [...byT.values()].sort((a, b) => a.t - b.t);
-    fs.mkdirSync(CANDLE_CACHE_DIR, { recursive: true });
-    fs.writeFileSync(cacheFile, zlib.gzipSync(JSON.stringify(bars)));
-  }
-  return fromMs <= Date.parse('2013-01-01T00:00:00Z') ? bars : bars.filter(bar => bar.t * 1000 >= fromMs);
 }
 
 function lastIndexAtOrBefore(candles, nowMs, seconds) {
@@ -623,7 +592,7 @@ function main() {
   const data = new Map();
   const coverage = [];
   for (const pair of PAIRS) {
-    const h1 = readH1(pair);
+    const h1 = readAlignedH1(pair, CONFIG.load_from);
     const h4 = resampleCandles(h1, 4);
     const d1 = resampleCandles(h1, 24);
     const h6 = sixHourBuckets(h1);
@@ -765,7 +734,7 @@ function main() {
     ],
     data: {
       candles: {
-        source: '.cache/quiet-anchor/h1 (HistData M1 bid aggregated to H1)',
+        source: '.cache/quiet-anchor/h1/aligned-v1 (HistData M1 bid aggregated to H1)',
         pairs: data.size,
         from: new Date(Math.max(...[...data.values()].map(v => v.h1[0].t)) * 1000).toISOString().slice(0, 10),
         to: dataEnd,
@@ -810,7 +779,7 @@ function main() {
   fs.writeFileSync(path.join(OUT_DIR, 'manifest.json'), JSON.stringify({
     generated_at: report.generated_at, config_hash: report.config_hash, runtime_seconds: report.runtime_seconds,
     reproduce: 'node scripts/aatas_entry_trade_momentum_replay.cjs',
-    inputs: { h1_dir: '.cache/quiet-anchor/h1', macro: '.cache/macro-foundation-v2/normalized.json' },
+    inputs: { h1_dir: '.cache/quiet-anchor/h1/aligned-v1', macro: '.cache/macro-foundation-v2/normalized.json' },
     notes: ['Read-only.', 'No AI calls.', 'No production writes.', 'Spread values are estimates.'],
   }, null, 2));
   const ratios = [...TRIGGER_STATS.body_ratios].sort((a, b) => a - b);

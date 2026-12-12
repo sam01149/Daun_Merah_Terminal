@@ -5,7 +5,7 @@
  * uang bila dijalankan sebagai aturan entry sendiri?
  *
  * Baca-saja. Tidak memanggil AI, tidak menulis Redis, tidak menyentuh produksi.
- * Sumber: candle bid H1 dari HistData M1 (`.cache/quiet-anchor/h1`) dan rilis makro
+ * Sumber: candle bid H1 dari HistData M1 (`.cache/quiet-anchor/h1/aligned-v1`) dan rilis makro
  * bertanggal (`.cache/macro-foundation-v2/normalized.json`).
  *
  * Aturan DIBEKUKAN di CONFIG sebelum melihat hasil:
@@ -22,12 +22,11 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const zlib = require('node:zlib');
 const { atr } = require('../api/_prime_execution');
 const rank = require('./aatas_currency_rank_replay.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
-const H1_DIR = path.join(ROOT, '.cache', 'quiet-anchor', 'h1');
+const { readAlignedH1 } = require('./aatas_aligned_h1.cjs');
 const ZONE = process.env.CS_ZONE === 'ny' ? 'America/New_York' : 'Europe/London';
 const START = process.env.CS_START || '2025-01-01';
 const END = process.env.CS_END || null;
@@ -95,25 +94,6 @@ const CONFIG = Object.freeze({
 });
 
 const HOUR = 3600;
-
-function readH1(pair, loadFrom = CONFIG.load_from) {
-  const files = fs.readdirSync(H1_DIR).filter(name => name.startsWith(`${pair}-`) && name.endsWith('.csv.gz'));
-  const byT = new Map();
-  for (const name of files) {
-    const text = zlib.gunzipSync(fs.readFileSync(path.join(H1_DIR, name))).toString('utf8');
-    for (const line of text.split(/\r?\n/)) {
-      if (!line) continue;
-      const [iso, o, h, l, c] = line.split(',');
-      const t = Math.floor(Date.parse(iso) / 1000);
-      if (!Number.isFinite(t)) continue;
-      if (new Date(t * 1000).toISOString().slice(0, 10) < loadFrom) continue;
-      const candle = { t, o: Number(o), h: Number(h), l: Number(l), c: Number(c) };
-      if (![candle.o, candle.h, candle.l, candle.c].every(Number.isFinite)) continue;
-      byT.set(t, candle);
-    }
-  }
-  return [...byT.values()].sort((a, b) => a.t - b.t);
-}
 
 function sixHour(h1) {
   const groups = new Map();
@@ -417,7 +397,7 @@ function main() {
   const data = new Map();
   let lastMs = 0;
   for (const pair of PAIRS) {
-    const candles = readH1(pair);
+    const candles = readAlignedH1(pair, CONFIG.load_from);
     if (!candles.length) continue;
     data.set(pair, { candles, h6: sixHour(candles) });
     lastMs = Math.max(lastMs, candles.at(-1).t * 1000);
@@ -516,7 +496,7 @@ function main() {
       data_end: new Date(lastMs).toISOString().slice(0, 10),
       cutoffs: cutoffs.length,
       macro_mode: 'historical_proxy',
-      candle_source: 'HistData M1 bid aggregated to H1',
+      candle_source: 'HistData M1 bid aggregated to H1 (aligned-v1)',
       spread_basis: 'estimasi retail, bukan hasil ukur tick',
     },
     limits: [
