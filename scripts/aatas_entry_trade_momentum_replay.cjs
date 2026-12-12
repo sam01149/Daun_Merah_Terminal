@@ -5,7 +5,7 @@
  *
  * Baca-saja. Tidak menyentuh Redis, tidak memanggil AI, tidak menulis log
  * produksi, tidak membuka jeda, tidak mengirim order. Semua input berasal dari
- * cache lokal: candle H1 Dukascopy (`.cache/quiet-anchor/h1`) dan rilis makro
+ * cache lokal: candle bid H1 dari HistData M1 (`.cache/quiet-anchor/h1`) dan rilis makro
  * bernomor waktu (`.cache/macro-foundation-v2/normalized.json`).
  *
  * Aturan dibekukan di CONFIG di bawah. Lihat laporan untuk batas metode.
@@ -764,7 +764,12 @@ function main() {
       'Spreads are estimates. Unknown outcomes are excluded from realized R.',
     ],
     data: {
-      candles: { source: '.cache/quiet-anchor/h1 (Dukascopy H1 cache)', pairs: PAIRS.length, from: '2024-01-01', to: dataEnd },
+      candles: {
+        source: '.cache/quiet-anchor/h1 (HistData M1 bid aggregated to H1)',
+        pairs: data.size,
+        from: new Date(Math.max(...[...data.values()].map(v => v.h1[0].t)) * 1000).toISOString().slice(0, 10),
+        to: dataEnd,
+      },
       macro: { source: '.cache/macro-foundation-v2/normalized.json', rows: [...macroByCurrency.values()].reduce((s, l) => s + l.length, 0), currencies: [...macroByCurrency.keys()].sort(), pillars: ['growth', 'inflation'] },
       cutoffs: cutoffs.length,
       first_cutoff: new Date(cutoffs[0].t).toISOString(),

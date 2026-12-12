@@ -5,7 +5,7 @@
  * uang bila dijalankan sebagai aturan entry sendiri?
  *
  * Baca-saja. Tidak memanggil AI, tidak menulis Redis, tidak menyentuh produksi.
- * Sumber: candle H1 Dukascopy (`.cache/quiet-anchor/h1`) dan rilis makro
+ * Sumber: candle bid H1 dari HistData M1 (`.cache/quiet-anchor/h1`) dan rilis makro
  * bertanggal (`.cache/macro-foundation-v2/normalized.json`).
  *
  * Aturan DIBEKUKAN di CONFIG sebelum melihat hasil:
@@ -516,6 +516,7 @@ function main() {
       data_end: new Date(lastMs).toISOString().slice(0, 10),
       cutoffs: cutoffs.length,
       macro_mode: 'historical_proxy',
+      candle_source: 'HistData M1 bid aggregated to H1',
       spread_basis: 'estimasi retail, bukan hasil ukur tick',
     },
     limits: [
