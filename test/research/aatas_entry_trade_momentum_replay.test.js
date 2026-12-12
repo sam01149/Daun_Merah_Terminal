@@ -31,6 +31,16 @@ test('ATR contract can use a trigger that fails the structural stop and target t
   assert.equal(outcome.tp, 103);
 });
 
+test('wide ATR arm uses 3 ATR stop and 6 ATR target on the same trigger', () => {
+  const trigger = { t: cutoff, o: 100.3, c: 100.9, l: 100.1, h: 101 };
+  const next = { t: cutoff + hour, o: 101, c: 101.3, l: 100.7, h: 101.4 };
+  const outcome = scanTrigger(plan, [trigger, next], atrHistory, 'atr_wide');
+  assert.equal(outcome.status, 'trigger');
+  assert.equal(outcome.sl, 98);
+  assert.equal(outcome.tp, 107);
+  assert.equal(outcome.rr, 2);
+});
+
 test('exposure retains open positions and releases closed positions at candle close', () => {
   const candidates = [
     { pair: 'EURUSD', filled_t: cutoff, closed_t: null },

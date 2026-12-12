@@ -68,6 +68,10 @@ const CONFIG = Object.freeze({
   level_max_distance_atr: 3,
   stop_buffer_atr: 0.25,
   target_r: 2,
+  // Lengan D: stop 3 ATR dan target 6 ATR (varian yang lolos holdout 2024 pada
+  // backtest urutan mata uang). Entry dan seleksi sama dengan lengan C.
+  arm_d_stop_atr: Number(process.env.AJ_D_STOP ?? 3),
+  arm_d_target_atr: Number(process.env.AJ_D_TARGET ?? 6),
   // Batas body adalah aturan framework. Override env hanya untuk uji
   // sensitivitas yang dilaporkan terpisah, bukan perubahan kebijakan.
   body_min_atr: Number(process.env.AJ_BODY_MIN ?? 0.5),
@@ -452,8 +456,10 @@ function scanTrigger(plan, candles, h6, exitMode, stats = null) {
     if (stats) stats.next += 1;
     const fill = next.o;
     const wick = sign === 1 ? bar.l : bar.h;
-    const sl = exitMode === 'atr' ? fill - sign * a : wick - sign * CONFIG.stop_buffer_atr * a;
-    const tp = exitMode === 'atr' ? fill + sign * CONFIG.target_r * a : plan.structural_target;
+    const stopAtr = exitMode === 'atr_wide' ? CONFIG.arm_d_stop_atr : 1;
+    const targetAtr = exitMode === 'atr_wide' ? CONFIG.arm_d_target_atr : CONFIG.target_r;
+    const sl = exitMode === 'structural' ? wick - sign * CONFIG.stop_buffer_atr * a : fill - sign * stopAtr * a;
+    const tp = exitMode === 'structural' ? plan.structural_target : fill + sign * targetAtr * a;
     const risk = sign * (fill - sl);
     const reward = sign * (tp - fill);
     if (!(risk > 0) || !(sign * (wick - sl) > 0)) continue;
@@ -611,7 +617,10 @@ function main() {
       plan.macro_detail = { base, quote, score_base: sBase, score_quote: sQuote, coverage: { base: detail[base], quote: detail[quote] } };
       if (plan.environment === 'trend' && plan.zone) {
         plan.triggers = { structural: scanTrigger(plan, h1, h6, 'structural', TRIGGER_STATS) };
-        if (selected) plan.triggers.atr = scanTrigger(plan, h1, h6, 'atr');
+        if (selected) {
+          plan.triggers.atr = scanTrigger(plan, h1, h6, 'atr');
+          plan.triggers.atr_wide = scanTrigger(plan, h1, h6, 'atr_wide');
+        }
       }
       plans.push(plan);
     }
@@ -671,6 +680,7 @@ function main() {
   const armA = buildArm({ id: CONFIG.strategy_a, requiresMacroSelection: false, exitMode: 'structural' });
   const armB = buildArm({ id: 'B_entry_trade_selection', requiresMacroSelection: true, exitMode: 'structural' });
   const armC = buildArm({ id: 'C_entry_trade_1atr_2atr', requiresMacroSelection: true, exitMode: 'atr' });
+  const armD = buildArm({ id: 'D_entry_trade_3atr_6atr', requiresMacroSelection: true, exitMode: 'atr_wide' });
 
   const overlap = {
     a_plus_b_minus: armA.summary.eligible - armB.summary.eligible,
@@ -716,7 +726,7 @@ function main() {
         return b != null && q != null && Math.abs(b - q) >= CONFIG.macro_diff_threshold;
       })).length,
     },
-    arms: { A: armA.summary, B: armB.summary, C: armC.summary },
+    arms: { A: armA.summary, B: armB.summary, C: armC.summary, D: armD.summary },
     macro_resolution: macroResolution,
     trigger_funnel: { ...TRIGGER_STATS, body_ratios: undefined },
     body_ratio_quantiles: (() => {
@@ -729,12 +739,14 @@ function main() {
       A: armA.trades.filter(t => t.pair === pair && t.allocated && (t.status === 'tp' || t.status === 'sl')).length,
       B: armB.trades.filter(t => t.pair === pair && t.allocated && (t.status === 'tp' || t.status === 'sl')).length,
       C: armC.trades.filter(t => t.pair === pair && t.allocated && (t.status === 'tp' || t.status === 'sl')).length,
+      D: armD.trades.filter(t => t.pair === pair && t.allocated && (t.status === 'tp' || t.status === 'sl')).length,
     }])),
   };
   fs.writeFileSync(path.join(OUT_DIR, 'report.json'), JSON.stringify(report, null, 2));
   fs.writeFileSync(path.join(OUT_DIR, 'trades_A.json'), JSON.stringify(armA.trades, null, 1));
   fs.writeFileSync(path.join(OUT_DIR, 'trades_B.json'), JSON.stringify(armB.trades, null, 1));
   fs.writeFileSync(path.join(OUT_DIR, 'trades_C.json'), JSON.stringify(armC.trades, null, 1));
+  fs.writeFileSync(path.join(OUT_DIR, 'trades_D.json'), JSON.stringify(armD.trades, null, 1));
   fs.writeFileSync(path.join(OUT_DIR, 'plans.json.gz'), zlib.gzipSync(JSON.stringify(plans)));
   fs.writeFileSync(path.join(OUT_DIR, 'selection.json.gz'), zlib.gzipSync(JSON.stringify(selectionLog)));
   fs.writeFileSync(path.join(OUT_DIR, 'manifest.json'), JSON.stringify({
