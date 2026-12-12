@@ -20,6 +20,7 @@ const { stableHash } = require('../api/_aatas_evidence');
 const ROOT = path.resolve(__dirname, '..');
 const H1_DIR = path.join(ROOT, '.cache', 'quiet-anchor', 'h1');
 const MACRO_FILE = path.join(ROOT, '.cache', 'macro-foundation-v2', 'normalized.json');
+const LEDGER_FILE = path.join(ROOT, '.cache', 'redis-recovery', '2026-12-05T07-15-50-689Z', 'reconciled.json');
 const ALL_PAIRS = [
   'AUDCAD', 'AUDCHF', 'AUDJPY', 'AUDNZD', 'AUDUSD',
   'CADCHF', 'CADJPY', 'CHFJPY',
@@ -48,14 +49,15 @@ const SPREAD = {
 const CONFIG = Object.freeze({
   version: 2,
   universe: expanded ? '28_fx_pairs' : '4_fx_pilot_pairs',
-  macro_vintage: process.env.AJ_VINTAGE === 'observed' ? 'observed' : 'historical_proxy',
+  macro_vintage: ['observed', 'release_latency'].includes(process.env.AJ_VINTAGE) ? process.env.AJ_VINTAGE : 'historical_proxy',
+  macro_latency_source: 'calendar_actual_latency_log:v1 (median terukur)',
   strategy_a: 'aatas_momentum_proxy',
   strategy_b: 'entry_trade_momentum_same_exit',
   strategy_c: 'entry_trade_momentum_1atr_2atr',
   period_start: process.env.AJ_START || '2025-01-01',
   data_end: null, // diisi dari candle terakhir
-  load_from: '2024-01-01', // warm-up EMA200 D1 (~200 hari bursa)
-  macro_from: '2024-06-01',
+  load_from: process.env.AJ_LOAD_FROM || '2024-01-01', // warm-up EMA200 D1 (~200 hari bursa)
+  macro_from: process.env.AJ_MACRO_FROM || '2024-06-01',
   cutoffs: ['08:00 Europe/London', '08:00 America/New_York'],
   macro_pillar_weights: { growth: 0.6, inflation: 0.4 },
   macro_min_history: 8,
@@ -66,8 +68,10 @@ const CONFIG = Object.freeze({
   level_max_distance_atr: 3,
   stop_buffer_atr: 0.25,
   target_r: 2,
-  body_min_atr: 0.5,
-  body_max_atr: 1,
+  // Batas body adalah aturan framework. Override env hanya untuk uji
+  // sensitivitas yang dilaporkan terpisah, bukan perubahan kebijakan.
+  body_min_atr: Number(process.env.AJ_BODY_MIN ?? 0.5),
+  body_max_atr: Number(process.env.AJ_BODY_MAX ?? 1),
   horizon_days: 7.5,
   min_rr: 2,
   max_pairs_per_currency: 2,
@@ -81,8 +85,58 @@ const HOUR_SECONDS = 3600;
 const KNOWN_VINTAGE_KINDS = new Set(['observed', 'historical_snapshot']);
 const num = value => (value != null && value !== '' && Number.isFinite(Number(value)) ? Number(value) : null);
 
+// Latensi nyata antara jadwal rilis kalender dan saat angka benar-benar masuk
+// sistem. Dipakai mode `release_latency` supaya cutoff tidak memakai rilis yang
+// pada kenyataannya belum terkirim. Nol bila arsip tidak tersedia.
+function loadLatencyMs(file = LEDGER_FILE) {
+  if (!fs.existsSync(file)) return { samples: 0, median_ms: 0 };
+  let payload;
+  try { payload = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return { samples: 0, median_ms: 0 }; }
+  const records = payload.records || payload;
+  const raw = records['calendar_actual_latency_log:v1'];
+  if (raw == null) return { samples: 0, median_ms: 0 };
+  const value = typeof raw === 'object' && raw.type ? raw.value : raw;
+  let log = value;
+  if (typeof log === 'string') { try { log = JSON.parse(log); } catch { log = null; } }
+  if (!Array.isArray(log)) return { samples: 0, median_ms: 0 };
+  const latencies = log
+    .map(entry => {
+      if (typeof entry === 'string') { try { return JSON.parse(entry); } catch { return null; } }
+      return entry;
+    })
+    .map(entry => Number(entry?.latency_ms))
+    .filter(value => Number.isFinite(value) && value >= 0)
+    .sort((a, b) => a - b);
+  if (!latencies.length) return { samples: 0, median_ms: 0 };
+  return { samples: latencies.length, median_ms: latencies[Math.floor((latencies.length - 1) / 2)] };
+}
+
+// Bootstrap deterministik untuk rata-rata R bersih per posisi tertutup.
+function bootstrapMeanCI(values, iterations = 2000, seed = 0x5eed) {
+  const list = values.filter(Number.isFinite);
+  if (list.length < 2) return null;
+  let state = seed >>> 0;
+  const next = () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+  const means = [];
+  for (let i = 0; i < iterations; i += 1) {
+    let total = 0;
+    for (let j = 0; j < list.length; j += 1) total += list[Math.floor(next() * list.length)];
+    means.push(total / list.length);
+  }
+  means.sort((a, b) => a - b);
+  return {
+    n: list.length,
+    mean: list.reduce((s, n) => s + n, 0) / list.length,
+    ci95: [means[Math.floor(0.025 * (means.length - 1))], means[Math.floor(0.975 * (means.length - 1))]],
+  };
+}
+
 function readH1(pair) {
   const files = fs.readdirSync(H1_DIR).filter(name => name.startsWith(`${pair}-`) && name.endsWith('.csv.gz'));
+  const fromMs = Date.parse(`${CONFIG.load_from}T00:00:00Z`);
   const byT = new Map();
   for (const name of files) {
     const text = zlib.gunzipSync(fs.readFileSync(path.join(H1_DIR, name))).toString('utf8');
@@ -91,7 +145,7 @@ function readH1(pair) {
       const [iso, o, h, l, c] = line.split(',');
       const t = Math.floor(Date.parse(iso) / 1000);
       if (!Number.isFinite(t)) continue;
-      if (new Date(t * 1000).toISOString().slice(0, 10) < CONFIG.load_from) continue;
+      if (t * 1000 < fromMs) continue;
       const candle = { t, o: Number(o), h: Number(h), l: Number(l), c: Number(c) };
       if (![candle.o, candle.h, candle.l, candle.c].every(Number.isFinite)) continue;
       byT.set(t, candle);
@@ -206,14 +260,19 @@ function zscore(history, value) {
   return Math.max(-CONFIG.macro_z_clip, Math.min(CONFIG.macro_z_clip, (value - mean) / sd));
 }
 
-function macroScoreAt(byCurrency, nowMs, vintage = CONFIG.macro_vintage) {
+function macroAvailableAt(row, nowMs, vintage, latencyMs) {
+  if (vintage === 'observed') {
+    return KNOWN_VINTAGE_KINDS.has(row.vintage_kind) && Number.isFinite(row.observed_at) && row.observed_at <= nowMs;
+  }
+  if (vintage === 'release_latency') return row.time_ms + latencyMs <= nowMs;
+  return row.time_ms <= nowMs;
+}
+
+function macroScoreAt(byCurrency, nowMs, vintage = CONFIG.macro_vintage, latencyMs = 0) {
   const scores = {};
   const detail = {};
   for (const [currency, list] of byCurrency) {
-    const known = list.filter(row => row.time_ms <= nowMs && (
-      vintage === 'historical_proxy' ||
-      (KNOWN_VINTAGE_KINDS.has(row.vintage_kind) && Number.isFinite(row.observed_at) && row.observed_at <= nowMs)
-    ));
+    const known = list.filter(row => macroAvailableAt(row, nowMs, vintage, latencyMs));
     const latest = new Map();
     for (const r of known) latest.set(r.series, r);
     const byPillar = { growth: [], inflation: [] };
@@ -284,7 +343,8 @@ function pickLevel(h1, bias, nowClose, a) {
 
 function buildPlan({ pair, cutoff, bias, candles, h6, h4, d1, selection }) {
   const nowMs = cutoff.t;
-  const h1Closed = closedBefore(candles, nowMs);
+  const iH1 = lastIndexAtOrBefore(candles, nowMs, 3600);
+  const h1Closed = iH1 < 0 ? [] : candles.slice(Math.max(0, iH1 + 1 - 200), iH1 + 1);
   const plan = {
     pair, cutoff_t: Math.floor(cutoff.t / 1000), session: cutoff.zone, bias, macro_score_diff: selection.diff,
     macro_selected: selection.selected, reasons: [], environment: null, atr6_at_cutoff: null,
@@ -302,22 +362,30 @@ function buildPlan({ pair, cutoff, bias, candles, h6, h4, d1, selection }) {
 
   const i4 = lastIndexAtOrBefore(h4, nowMs, 14400);
   const i1 = lastIndexAtOrBefore(d1, nowMs, 86400);
-  const h4Closed = i4 < 0 ? [] : h4.slice(0, i4 + 1);
-  const d1Closed = i1 < 0 ? [] : d1.slice(0, i1 + 1);
-  plan.coverage = { h1: h1Closed.length, h4: h4Closed.length, d1: d1Closed.length };
-  if (h4Closed.length < 100 || d1Closed.length < 200) { plan.reasons.push('warmup_missing'); plan.environment = 'unknown'; return plan; }
+  // Jendela terbatas: semua pemakai hanya membaca ekor (EMA maks 600 bar,
+  // struktur 300, level 60). Menyalin seluruh prefiks membuat replay kuadratik.
+  const h4Closed = i4 < 0 ? [] : h4.slice(Math.max(0, i4 + 1 - 400), i4 + 1);
+  const d1Closed = i1 < 0 ? [] : d1.slice(Math.max(0, i1 + 1 - 600), i1 + 1);
+  plan.coverage = { h1: iH1 + 1, h4: i4 + 1, d1: i1 + 1 };
+  if (i4 + 1 < 100 || i1 + 1 < 200) { plan.reasons.push('warmup_missing'); plan.environment = 'unknown'; return plan; }
   if (nowMs - (h4Closed.at(-1).t + 14400) * 1000 > 24 * MS_H) { plan.reasons.push('h4_stale'); plan.environment = 'unknown'; return plan; }
   if (nowMs - (d1Closed.at(-1).t + 86400) * 1000 > 4 * 86400000) { plan.reasons.push('d1_stale'); plan.environment = 'unknown'; return plan; }
 
-  const swingStructure = structure(h4Closed, bias);
+  // Struktur hanya membaca dua swing terakhir; 300 bar H4 (~7 minggu) cukup
+  // dan menjaga biaya per rencana konstan.
+  const swingStructure = structure(h4Closed.slice(-300), bias);
   if (swingStructure === 'opposing') {
     plan.environment = 'opposing';
     plan.reasons.push('h4_swings_and_bos_oppose_bias');
     return plan;
   }
-  const fast = ema(h4Closed.map(c => c.c), 21);
-  const slow = ema(h4Closed.map(c => c.c), 100);
-  const daily = ema(d1Closed.map(c => c.c), 200);
+  // EMA cukup memakai warm-up terbatas (>= 3x periode), bukan seluruh riwayat,
+  // supaya biaya replay tetap linear saat candle diperpanjang.
+  const h4Closes = h4Closed.slice(-400).map(c => c.c);
+  const d1Closes = d1Closed.slice(-600).map(c => c.c);
+  const fast = ema(h4Closes, 21);
+  const slow = ema(h4Closes, 100);
+  const daily = ema(d1Closes, 200);
   const direction = d1Closed.at(-1).c > daily && fast > slow ? 'bullish'
     : d1Closed.at(-1).c < daily && fast < slow ? 'bearish' : null;
   plan.ema_gap_atr = fast != null && slow != null ? Math.abs(fast - slow) / a : null;
@@ -482,6 +550,7 @@ function summarize(arm) {
     max_drawdown_r_closed_order: withCost.length ? dd : null,
     top_winner_share_of_gross_win: grossWin > 0 ? best / grossWin : null,
     mean_cost_r: withCost.length ? withCost.reduce((s, t) => s + t.cost_r, 0) / withCost.length : null,
+    net_r_ci95: bootstrapMeanCI(withCost.map(t => t.net_r)),
   };
 }
 
@@ -490,6 +559,10 @@ function main() {
   fs.mkdirSync(OUT_DIR, { recursive: true });
   const started = Date.now();
   const macroByCurrency = loadMacro();
+  const latency = loadLatencyMs();
+  const macroVintage = CONFIG.macro_vintage;
+  const latencyMs = macroVintage === 'release_latency' ? latency.median_ms : 0;
+  const resolutionLog = [];
   const data = new Map();
   const coverage = [];
   for (const pair of PAIRS) {
@@ -514,8 +587,14 @@ function main() {
   const plans = [];
   const selectionLog = [];
   for (const cutoff of cutoffs) {
-    const { scores, detail } = macroScoreAt(macroByCurrency, cutoff.t);
+    const { scores, detail } = macroScoreAt(macroByCurrency, cutoff.t, macroVintage, latencyMs);
     selectionLog.push({ t: cutoff.t, iso: new Date(cutoff.t).toISOString(), zone: cutoff.zone, scores });
+    // Audit sumber: rilis apa adanya vs rilis setelah latensi terukur.
+    resolutionLog.push({
+      t: cutoff.t,
+      release: macroScoreAt(macroByCurrency, cutoff.t, 'historical_proxy', 0).scores,
+      delayed: macroScoreAt(macroByCurrency, cutoff.t, 'release_latency', latency.median_ms).scores,
+    });
     for (const pair of PAIRS) {
       const base = pair.slice(0, 3), quote = pair.slice(3, 6);
       const sBase = scores[base], sQuote = scores[quote];
@@ -597,6 +676,20 @@ function main() {
     a_plus_b_minus: armA.summary.eligible - armB.summary.eligible,
     same_decisions: true,
   };
+  const biasKey = (scores, pair) => {
+    const base = scores[pair.slice(0, 3)], quote = scores[pair.slice(3, 6)];
+    if (base == null || quote == null || base - quote === 0) return null;
+    const diff = base - quote;
+    return `${diff > 0 ? 'bullish' : 'bearish'}|${Math.abs(diff) >= CONFIG.macro_diff_threshold ? 'selected' : 'neutral'}`;
+  };
+  const macroResolution = {
+    active_vintage: macroVintage,
+    latency_ms: latency.median_ms,
+    latency_minutes: Math.round(latency.median_ms / 6000) / 10,
+    latency_samples: latency.samples,
+    cutoffs_compared: resolutionLog.length,
+    cutoffs_with_bias_or_selection_flip: resolutionLog.filter(row => PAIRS.some(pair => biasKey(row.release, pair) !== biasKey(row.delayed, pair))).length,
+  };
   const report = {
     generated_at: new Date().toISOString(),
     runtime_seconds: Math.round((Date.now() - started) / 100) / 10,
@@ -624,6 +717,7 @@ function main() {
       })).length,
     },
     arms: { A: armA.summary, B: armB.summary, C: armC.summary },
+    macro_resolution: macroResolution,
     trigger_funnel: { ...TRIGGER_STATS, body_ratios: undefined },
     body_ratio_quantiles: (() => {
       const ratios = [...TRIGGER_STATS.body_ratios].sort((a, b) => a - b);
@@ -656,4 +750,4 @@ function main() {
 }
 
 if (require.main === module) main();
-module.exports = { allocate, scanTrigger, macroScoreAt };
+module.exports = { allocate, scanTrigger, macroScoreAt, macroAvailableAt, loadLatencyMs, bootstrapMeanCI };

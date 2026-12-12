@@ -2,7 +2,10 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { allocate, macroScoreAt, scanTrigger } = require('../../scripts/aatas_entry_trade_momentum_replay.cjs');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { allocate, macroScoreAt, scanTrigger, macroAvailableAt, loadLatencyMs, bootstrapMeanCI } = require('../../scripts/aatas_entry_trade_momentum_replay.cjs');
 
 const hour = 3600;
 const cutoff = Date.parse('2025-01-06T13:00:00Z') / 1000;
@@ -36,6 +39,37 @@ test('exposure retains open positions and releases closed positions at candle cl
     { pair: 'EURAUD', filled_t: cutoff + 3 * hour, closed_t: null },
   ];
   assert.deepEqual(allocate(candidates).map(row => row.pair), ['EURUSD', 'EURGBP', 'EURAUD']);
+});
+
+test('release latency mode delays a release by the measured median', () => {
+  const row = { time_ms: 1_000_000, vintage_kind: 'historical_snapshot', observed_at: Date.parse('2026-11-06T00:00:00Z') };
+  assert.equal(macroAvailableAt(row, 1_000_000, 'historical_proxy', 0), true);
+  assert.equal(macroAvailableAt(row, 1_000_000, 'release_latency', 900_000), false);
+  assert.equal(macroAvailableAt(row, 1_900_000, 'release_latency', 900_000), true);
+  assert.equal(macroAvailableAt(row, 1_900_000, 'observed', 0), false);
+});
+
+test('latency log is read from the ledger and accepts string entries', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ajat-'));
+  const file = path.join(dir, 'ledger.json');
+  fs.writeFileSync(file, JSON.stringify({ records: {
+    'calendar_actual_latency_log:v1': [
+      JSON.stringify({ latency_ms: 300_000 }),
+      JSON.stringify({ latency_ms: 900_000 }),
+      JSON.stringify({ latency_ms: 600_000 }),
+    ],
+  } }));
+  assert.deepEqual(loadLatencyMs(file), { samples: 3, median_ms: 600_000 });
+  assert.deepEqual(loadLatencyMs(path.join(dir, 'missing.json')), { samples: 0, median_ms: 0 });
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('bootstrap CI is deterministic and needs two observations', () => {
+  const values = [-1, 1.5, -1, 3, 2.5, -1, 4];
+  assert.deepEqual(bootstrapMeanCI(values), bootstrapMeanCI(values));
+  assert.equal(bootstrapMeanCI([2, 3]).ci95.length, 2);
+  assert.equal(bootstrapMeanCI([2]), null);
+  assert.equal(bootstrapMeanCI([]), null);
 });
 
 test('observed macro mode requires an observed vintage by the cutoff', () => {
