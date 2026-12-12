@@ -33,6 +33,7 @@ const PILOT_PAIRS = ['AUDNZD', 'CHFJPY', 'EURGBP', 'EURUSD'];
 const expanded = process.env.AJ_UNIVERSE === 'all';
 const PAIRS = expanded ? ALL_PAIRS : PILOT_PAIRS;
 const OUT_DIR = path.join(ROOT, '.cache', 'aatas-entry-trade-momentum', process.env.AJ_TAG || (expanded ? 'v2-expanded' : 'v2-pilot'));
+const CANDLE_CACHE_DIR = path.join(ROOT, '.cache', 'aatas-entry-trade-momentum', 'candles');
 // Spread retail tipikal dalam satuan harga. BUKAN hasil ukur tick; laporan
 // menyatakan ini estimasi dan menguji sensitivitas 2x.
 const SPREAD = {
@@ -64,6 +65,10 @@ const CONFIG = Object.freeze({
   macro_z_clip: 2,
   macro_fresh_days: 150,
   macro_diff_threshold: Number(process.env.AJ_DIFF || 0.20),
+  // Perbaikan yang diuji terpisah, semuanya mati secara default.
+  macro_skip_previous: process.env.AJ_SKIP_PREVIOUS === '1',
+  event_blackout_hours: Number(process.env.AJ_EVENT_HOURS || 0),
+  confirm_close: process.env.AJ_CONFIRM === '1',
   level_swing_window_h1: 60,
   level_max_distance_atr: 3,
   stop_buffer_atr: 0.25,
@@ -139,23 +144,33 @@ function bootstrapMeanCI(values, iterations = 2000, seed = 0x5eed) {
 }
 
 function readH1(pair) {
-  const files = fs.readdirSync(H1_DIR).filter(name => name.startsWith(`${pair}-`) && name.endsWith('.csv.gz'));
   const fromMs = Date.parse(`${CONFIG.load_from}T00:00:00Z`);
-  const byT = new Map();
-  for (const name of files) {
-    const text = zlib.gunzipSync(fs.readFileSync(path.join(H1_DIR, name))).toString('utf8');
-    for (const line of text.split(/\r?\n/)) {
-      if (!line) continue;
-      const [iso, o, h, l, c] = line.split(',');
-      const t = Math.floor(Date.parse(iso) / 1000);
-      if (!Number.isFinite(t)) continue;
-      if (t * 1000 < fromMs) continue;
-      const candle = { t, o: Number(o), h: Number(h), l: Number(l), c: Number(c) };
-      if (![candle.o, candle.h, candle.l, candle.c].every(Number.isFinite)) continue;
-      byT.set(t, candle);
-    }
+  const cacheFile = path.join(CANDLE_CACHE_DIR, `${pair}.json.gz`);
+  let bars = null;
+  if (process.env.AJ_CANDLE_CACHE !== 'off' && fs.existsSync(cacheFile)) {
+    try { bars = JSON.parse(zlib.gunzipSync(fs.readFileSync(cacheFile)).toString('utf8')); } catch { bars = null; }
   }
-  return [...byT.values()].sort((a, b) => a.t - b.t);
+  if (!Array.isArray(bars)) {
+    const files = fs.readdirSync(H1_DIR).filter(name => name.startsWith(`${pair}-`) && name.endsWith('.csv.gz'));
+    const byT = new Map();
+    for (const name of files) {
+      const text = zlib.gunzipSync(fs.readFileSync(path.join(H1_DIR, name))).toString('utf8');
+      for (const line of text.split(/\r?\n/)) {
+        if (!line) continue;
+        const [iso, o, h, l, c] = line.split(',');
+        const t = Math.floor(Date.parse(iso) / 1000);
+        if (!Number.isFinite(t)) continue;
+        if (t * 1000 < Date.parse('2013-01-01T00:00:00Z')) continue;
+        const candle = { t, o: Number(o), h: Number(h), l: Number(l), c: Number(c) };
+        if (![candle.o, candle.h, candle.l, candle.c].every(Number.isFinite)) continue;
+        byT.set(t, candle);
+      }
+    }
+    bars = [...byT.values()].sort((a, b) => a.t - b.t);
+    fs.mkdirSync(CANDLE_CACHE_DIR, { recursive: true });
+    fs.writeFileSync(cacheFile, zlib.gzipSync(JSON.stringify(bars)));
+  }
+  return fromMs <= Date.parse('2013-01-01T00:00:00Z') ? bars : bars.filter(bar => bar.t * 1000 >= fromMs);
 }
 
 function lastIndexAtOrBefore(candles, nowMs, seconds) {
@@ -197,7 +212,15 @@ function sixHourBuckets(h1) {
 }
 
 function atrAsOf(h6, endSec) {
-  const rows = h6.filter(c => c.t + 21600 <= endSec);
+  let low = 0, high = h6.length - 1, idx = -1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if (h6[mid].t + 21600 <= endSec) { idx = mid; low = mid + 1; } else high = mid - 1;
+  }
+  if (idx < 14) return null;
+  // 300 bucket terakhir cukup: ATR Wilder meluruh ~(13/14)^n, selisih di bawah
+  // presisi float. Menyaring seluruh riwayat membuat replay kuadratik.
+  const rows = h6.slice(Math.max(0, idx + 1 - 300), idx + 1);
   if (rows.length < 15) return null;
   const value = atr(rows, 14);
   return Number.isFinite(value) && value > 0 ? value : null;
@@ -290,7 +313,7 @@ function macroScoreAt(byCurrency, nowMs, vintage = CONFIG.macro_vintage, latency
         const z = zscore(past.filter(r => r.forecast != null).map(r => r.actual - r.forecast).filter(Number.isFinite), row.actual - row.forecast);
         if (z != null) sParts.push(z);
       }
-      if (row.previous != null) {
+      if (!CONFIG.macro_skip_previous && row.previous != null) {
         const z = zscore(past.filter(r => r.previous != null).map(r => r.actual - r.previous).filter(Number.isFinite), row.actual - row.previous);
         if (z != null) sParts.push(z);
       }
@@ -418,6 +441,16 @@ function replaySessionAllowed(time) {
   return sessionByHour.get(time);
 }
 
+function hasReleaseNear(times, centreMs, windowMs) {
+  let low = 0, high = times.length - 1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if (Math.abs(times[mid] - centreMs) <= windowMs) return true;
+    if (times[mid] < centreMs) low = mid + 1; else high = mid - 1;
+  }
+  return false;
+}
+
 function scanTrigger(plan, candles, h6, exitMode, stats = null) {
   const sign = plan.bias === 'bullish' ? 1 : -1;
   const start = plan.cutoff_t;
@@ -438,6 +471,12 @@ function scanTrigger(plan, candles, h6, exitMode, stats = null) {
     if (stats) stats.touched += 1;
     if (!replaySessionAllowed(bar.t) || !replaySessionAllowed(barEnd)) continue;
     if (stats) stats.session += 1;
+    if (CONFIG.event_blackout_hours > 0 && Array.isArray(plan.release_times) && plan.release_times.length) {
+      if (hasReleaseNear(plan.release_times, bar.t * 1000, CONFIG.event_blackout_hours * 3600e3)) {
+        if (stats) stats.event_blocked = (stats.event_blocked || 0) + 1;
+        continue;
+      }
+    }
     const a = atrAsOf(h6, barEnd);
     if (!a) return { status: 'aborted', reason: 'atr6h_missing_at_trigger' };
     const body = Math.abs(bar.c - bar.o);
@@ -451,10 +490,20 @@ function scanTrigger(plan, candles, h6, exitMode, stats = null) {
     }
     if (body < CONFIG.body_min_atr * a - 1e-12 || body > CONFIG.body_max_atr * a + 1e-12) continue;
     if (stats) stats.body += 1;
-    const next = candles[index + 1];
-    if (next?.t !== barEnd) continue;
+    let fillBar = candles[index + 1];
+    if (fillBar?.t !== barEnd) continue;
+    if (CONFIG.confirm_close) {
+      const confirm = candles[index + 2];
+      if (confirm?.t !== barEnd + HOUR_SECONDS) continue;
+      const beyond = sign === 1
+        ? confirm.c > plan.zone.high && confirm.c > bar.c
+        : confirm.c < plan.zone.low && confirm.c < bar.c;
+      if (!beyond) continue;
+      fillBar = candles[index + 3];
+      if (fillBar?.t !== barEnd + 2 * HOUR_SECONDS) continue;
+    }
     if (stats) stats.next += 1;
-    const fill = next.o;
+    const fill = fillBar.o;
     const wick = sign === 1 ? bar.l : bar.h;
     const stopAtr = exitMode === 'atr_wide' ? CONFIG.arm_d_stop_atr : 1;
     const targetAtr = exitMode === 'atr_wide' ? CONFIG.arm_d_target_atr : CONFIG.target_r;
@@ -471,7 +520,7 @@ function scanTrigger(plan, candles, h6, exitMode, stats = null) {
       stats.fired += 1;
     }
     return {
-      status: 'trigger', bar_t: bar.t, filled_t: next.t, fill, atr6: a,
+      status: 'trigger', bar_t: bar.t, filled_t: fillBar.t, fill, atr6: a,
       trigger_low: bar.l, trigger_high: bar.h,
       sl, tp, rr: reward / risk,
     };
@@ -565,6 +614,8 @@ function main() {
   fs.mkdirSync(OUT_DIR, { recursive: true });
   const started = Date.now();
   const macroByCurrency = loadMacro();
+  const releaseByCurrency = new Map([...macroByCurrency].map(([currency, list]) => [currency, list.map(row => row.time_ms).sort((a, b) => a - b)]));
+  const releaseByPair = new Map(PAIRS.map(pair => [pair, (releaseByCurrency.get(pair.slice(0, 3)) || []).concat(releaseByCurrency.get(pair.slice(3, 6)) || []).sort((a, b) => a - b)]));
   const latency = loadLatencyMs();
   const macroVintage = CONFIG.macro_vintage;
   const latencyMs = macroVintage === 'release_latency' ? latency.median_ms : 0;
@@ -614,6 +665,7 @@ function main() {
       }
       const { h1, h4, d1, h6 } = data.get(pair);
       const plan = buildPlan({ pair, cutoff, bias, candles: h1, h4, d1, h6, selection: { diff, selected } });
+      plan.release_times = releaseByPair.get(pair);
       plan.macro_detail = { base, quote, score_base: sBase, score_quote: sQuote, coverage: { base: detail[base], quote: detail[quote] } };
       if (plan.environment === 'trend' && plan.zone) {
         plan.triggers = { structural: scanTrigger(plan, h1, h6, 'structural', TRIGGER_STATS) };
@@ -747,7 +799,8 @@ function main() {
   fs.writeFileSync(path.join(OUT_DIR, 'trades_B.json'), JSON.stringify(armB.trades, null, 1));
   fs.writeFileSync(path.join(OUT_DIR, 'trades_C.json'), JSON.stringify(armC.trades, null, 1));
   fs.writeFileSync(path.join(OUT_DIR, 'trades_D.json'), JSON.stringify(armD.trades, null, 1));
-  fs.writeFileSync(path.join(OUT_DIR, 'plans.json.gz'), zlib.gzipSync(JSON.stringify(plans)));
+  // release_times dipakai saat scan trigger, tidak perlu ikut tersimpan.
+  fs.writeFileSync(path.join(OUT_DIR, 'plans.json.gz'), zlib.gzipSync(JSON.stringify(plans.map(({ release_times, ...rest }) => rest))));
   fs.writeFileSync(path.join(OUT_DIR, 'selection.json.gz'), zlib.gzipSync(JSON.stringify(selectionLog)));
   fs.writeFileSync(path.join(OUT_DIR, 'manifest.json'), JSON.stringify({
     generated_at: report.generated_at, config_hash: report.config_hash, runtime_seconds: report.runtime_seconds,
@@ -762,4 +815,4 @@ function main() {
 }
 
 if (require.main === module) main();
-module.exports = { allocate, scanTrigger, macroScoreAt, macroAvailableAt, loadLatencyMs, bootstrapMeanCI };
+module.exports = { allocate, scanTrigger, macroScoreAt, macroAvailableAt, loadLatencyMs, bootstrapMeanCI, hasReleaseNear };

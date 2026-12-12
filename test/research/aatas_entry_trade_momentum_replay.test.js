@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { allocate, macroScoreAt, scanTrigger, macroAvailableAt, loadLatencyMs, bootstrapMeanCI } = require('../../scripts/aatas_entry_trade_momentum_replay.cjs');
+const { allocate, macroScoreAt, scanTrigger, macroAvailableAt, loadLatencyMs, bootstrapMeanCI, hasReleaseNear } = require('../../scripts/aatas_entry_trade_momentum_replay.cjs');
 
 const hour = 3600;
 const cutoff = Date.parse('2025-01-06T13:00:00Z') / 1000;
@@ -39,6 +39,13 @@ test('wide ATR arm uses 3 ATR stop and 6 ATR target on the same trigger', () => 
   assert.equal(outcome.sl, 98);
   assert.equal(outcome.tp, 107);
   assert.equal(outcome.rr, 2);
+});
+
+test('event blackout finds a release only inside the window', () => {
+  const times = [1_000, 5_000, 9_000];
+  assert.equal(hasReleaseNear(times, 5_200, 1_000), true);
+  assert.equal(hasReleaseNear(times, 7_000, 1_000), false);
+  assert.equal(hasReleaseNear([], 7_000, 1_000), false);
 });
 
 test('exposure retains open positions and releases closed positions at candle close', () => {
