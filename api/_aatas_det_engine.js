@@ -17,6 +17,7 @@ const ENGINE_ID = 'E2_20_60_V2';
 const ENGINE_MODE = 'PAPER_ONLY';
 const DEFAULT_N_TRIALS = 42;
 const TARGET_FORWARD_N = 100;
+const MIN_SCORE_SPREAD = 2.0;
 
 // Disinkronkan dengan .cache/aatas-mifx-terms-20261212.json
 // Format: [spread_pip, swap_long_pct_yr, swap_short_pct_yr]
@@ -530,6 +531,14 @@ function computePortfolioStats(ledgerEntries = [], engine1Entries = [], nTrials 
   };
 }
 
+function computeScoreSpread(signal) {
+  if (!signal || !signal.scores || !signal.long_ccy || !signal.short_ccy) return 0;
+  const hi = Number(signal.scores[signal.long_ccy]);
+  const lo = Number(signal.scores[signal.short_ccy]);
+  if (!Number.isFinite(hi) || !Number.isFinite(lo)) return 0;
+  return roundN(hi - lo, 5);
+}
+
 function createEmptyLedger() {
   return {
     engine: ENGINE_ID,
@@ -543,6 +552,7 @@ module.exports = {
   ENGINE_MODE,
   DEFAULT_N_TRIALS,
   TARGET_FORWARD_N,
+  MIN_SCORE_SPREAD,
   MIFX_TERMS,
   PAIR_MAP,
   pipSize,
@@ -559,6 +569,7 @@ module.exports = {
   canonicalStringify,
   computeSignalHash,
   verifySignalHash,
+  computeScoreSpread,
   computeSignal,
   computeSettlement, conversionPair,
   normCdf,

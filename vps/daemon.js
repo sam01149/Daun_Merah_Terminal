@@ -1975,6 +1975,9 @@ function formatAatasDetSignalTelegram(payload) {
     return `*AATAS Deterministik — Sinyal Gagal*\nDetail: ${escTgMd(payload.error || 'error tidak diketahui')}`;
   }
   const s = payload.signal;
+  if (!s && payload.reason === 'weak_signal_spread') {
+    return `*AATAS Deterministik — Sinyal Pekan ${escTgMd(payload.week || '-')}*\nNo Trade: selisih skor ${payload.score_spread ?? '-'} < ambang ${payload.min_score_spread ?? 2.0} (kandidat ${escTgMd(payload.action || '')} ${escTgMd(payload.pair || '-')}).`;
+  }
   if (!s) return `*AATAS Deterministik — Sinyal*\nDilewati (${escTgMd(payload.reason || 'tanpa sinyal')}).`;
   const scoreStr = s.scores
     ? Object.entries(s.scores).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}:${v >= 0 ? '+' : ''}${Number(v).toFixed(2)}`).join(' | ')

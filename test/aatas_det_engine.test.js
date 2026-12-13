@@ -515,3 +515,69 @@ test('Sinyal tidak dapat disusulkan setelah pembukaan dan ledger rusak tidak dit
   opts.redisCmd=makeMemoryRedis({[dataMod.LEDGER_KEY]:'bad'});
   await assert.rejects(handleAatasDet(req,mockRes(),opts));
 });
+
+test('MIN_SCORE_SPREAD=2.0: computeScoreSpread, skip weak_signal_spread tanpa tulis ledger, dan format Telegram', async () => {
+  assert.equal(engine.MIN_SCORE_SPREAD, 2.0);
+  const weakSig = { long_ccy: 'GBP', short_ccy: 'CAD', scores: { GBP: 0.9, EUR: 0.2, JPY: 0.0, USD: -0.3, CAD: -0.8 } };
+  const strongSig = { long_ccy: 'GBP', short_ccy: 'CAD', scores: { GBP: 1.21082, EUR: 0.64954, JPY: -0.32875, USD: -0.513, CAD: -1.01861 } };
+  assert.equal(engine.computeScoreSpread(weakSig), 1.7);
+  assert.equal(engine.computeScoreSpread(strongSig), 2.22943);
+
+  // Format Telegram untuk weak_signal_spread
+  const daemon = require('../vps/daemon');
+  const tgMsg = daemon.formatAatasDetSignalTelegram({
+    ok: true, op: 'signal', skipped: true, reason: 'weak_signal_spread',
+    week: '2026-12-21', score_spread: 1.42, min_score_spread: 2.0, pair: 'EURUSD', action: 'BUY',
+  });
+  assert.ok(tgMsg.includes('No Trade'));
+  assert.ok(tgMsg.includes('1.42'));
+  assert.ok(tgMsg.includes('EURUSD'));
+
+  // Handler op=signal dengan semua harga & yield identik -> scoreSpread = 0 < 2.0 -> skip tanpa menulis ledger
+  const redisCmd = makeMemoryRedis();
+  const dates = [];
+  let t = Date.parse('2026-11-02T00:00:00Z'); // Musim dingin GMT -> UTC == Europe/London
+  while (dates.length < 80) {
+    const d = new Date(t);
+    if (d.getUTCDay() >= 1 && d.getUTCDay() <= 5) dates.push(d.toISOString().slice(0, 10));
+    t += 86400000;
+  }
+  const lastFri = dates[dates.length - 1];
+  const nextMon = engine.addDaysIso(lastFri, 3);
+  const flatYields = {};
+  for (const c of dataMod.YLD_CCYS) {
+    flatYields[c] = Object.fromEntries(dates.map((d) => [d, 3.0]));
+  }
+  await redisCmd('SET', dataMod.YIELD_CACHE_KEY, JSON.stringify({ updated_utc: `${lastFri}T22:00:00Z`, yields: flatYields }));
+
+  const tsSec = dates.map((d) => Math.floor(Date.parse(`${d}T00:00:00Z`) / 1000));
+  const flatChart = (sym) => ({
+    chart: {
+      result: [{
+        meta: { symbol: `${sym}=X`, exchangeTimezoneName: 'Europe/London' },
+        timestamp: tsSec,
+        indicators: { quote: [{ open: dates.map(() => 1.2), high: dates.map(() => 1.21), low: dates.map(() => 1.19), close: dates.map(() => 1.2) }] },
+      }],
+    },
+  });
+  const fakeFetch = async (url) => {
+    const m = String(url).match(/chart\/([A-Z]{6})/);
+    if (m) return { ok: true, status: 200, text: async () => JSON.stringify(flatChart(m[1])), json: async () => flatChart(m[1]) };
+    return { ok: false, status: 404, text: async () => '' };
+  };
+  const req = { method: 'POST', query: { op: 'signal', week: nextMon } };
+  const res = mockRes();
+  const sunUtc = engine.addDaysIso(nextMon, -1);
+  await handleAatasDet(req, res, {
+    isCron: true,
+    redisCmd,
+    fetchImpl: fakeFetch,
+    now: () => new Date(`${sunUtc}T22:00:00Z`),
+  });
+  assert.equal(res.code, 200, `Unexpected ${res.code}: ${JSON.stringify(res.body)}`);
+  assert.equal(res.body.skipped, true);
+  assert.equal(res.body.reason, 'weak_signal_spread');
+  assert.equal(res.body.score_spread, 0);
+  assert.equal(res.body.min_score_spread, 2.0);
+  assert.equal(await redisCmd('GET', dataMod.LEDGER_KEY), null);
+});

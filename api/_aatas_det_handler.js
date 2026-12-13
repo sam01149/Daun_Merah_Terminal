@@ -116,6 +116,7 @@ async function handleAatasDet(req, res, {
       ok: true,
       engine: engine.ENGINE_ID,
       mode: engine.ENGINE_MODE,
+      min_score_spread: engine.MIN_SCORE_SPREAD,
       enabled: !detDisabled,
       target_monday_utc: engine.getTargetMondayUtc(currentNow),
       yield_health: yieldHealth,
@@ -248,6 +249,21 @@ async function handleAatasDet(req, res, {
       });
 
       if (!signal.terms) return res.status(422).json({ ok:false, code:'COST_UNVERIFIED', pair:signal.pair });
+      const scoreSpread = engine.computeScoreSpread(signal);
+      if (scoreSpread < engine.MIN_SCORE_SPREAD) {
+        return res.status(200).json({
+          ok: true,
+          op: 'signal',
+          skipped: true,
+          reason: 'weak_signal_spread',
+          ...(dryRun ? { dry_run: true } : {}),
+          week: weekMonday,
+          score_spread: scoreSpread,
+          min_score_spread: engine.MIN_SCORE_SPREAD,
+          pair: signal.pair,
+          action: signal.action,
+        });
+      }
       const subset = obj => Object.fromEntries(Object.keys(obj).filter(k=>k<=cutoffFriday).sort().slice(-61).map(k=>[k,obj[k]]));
       const snapshot = obj => Object.fromEntries(Object.entries(obj).map(([k,v])=>[k,subset(v)]));
       const inputs = { fx:snapshot(fx), timestamps:snapshot(timestamps), yields:snapshot(cache.yields) };
