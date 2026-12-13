@@ -1959,28 +1959,32 @@ function startScheduler() {
 // PLAN AK: Penjadwal & Notifikasi Telegram AATAS Deterministik (E2_20_60)
 // Terisolasi penuh dari AATAS LLM lama dan tidak pernah menjatuhkan heartbeat.
 // ══════════════════════════════════════════════════════════════════════════
+function escTgMd(v) {
+  return String(v == null ? '' : v).replace(/([_*`\[])/g, '\\$1');
+}
+
 function formatAatasDetSignalTelegram(payload) {
   if (!payload || typeof payload !== 'object') {
     return '*AATAS Deterministik — Sinyal Gagal*\nRespons server kosong atau tidak valid.';
   }
   if (payload.code === 'DATA_STALE') {
     const issues = Array.isArray(payload.freshness?.issues) ? payload.freshness.issues.join(', ') : 'tidak diketahui';
-    return `*AATAS Deterministik — PERINGATAN DATA BASI*\nPekan: ${payload.week || '-'}\nCutoff Jumat: ${payload.cutoff_friday || '-'}\nStatus: DATA_STALE (sinyal ditolak)\nDetail: ${issues}`;
+    return `*AATAS Deterministik — PERINGATAN DATA BASI*\nPekan: ${escTgMd(payload.week || '-')}\nCutoff Jumat: ${escTgMd(payload.cutoff_friday || '-')}\nStatus: \`DATA_STALE\` (sinyal ditolak)\nDetail: ${escTgMd(issues)}`;
   }
   if (!payload.ok) {
-    return `*AATAS Deterministik — Sinyal Gagal*\nDetail: ${payload.error || 'error tidak diketahui'}`;
+    return `*AATAS Deterministik — Sinyal Gagal*\nDetail: ${escTgMd(payload.error || 'error tidak diketahui')}`;
   }
   const s = payload.signal;
-  if (!s) return `*AATAS Deterministik — Sinyal*\nDilewati (${payload.reason || 'tanpa sinyal'}).`;
+  if (!s) return `*AATAS Deterministik — Sinyal*\nDilewati (${escTgMd(payload.reason || 'tanpa sinyal')}).`;
   const scoreStr = s.scores
     ? Object.entries(s.scores).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}:${v >= 0 ? '+' : ''}${Number(v).toFixed(2)}`).join(' | ')
     : '-';
   const tag = payload.skipped ? ' (sudah beku sebelumnya)' : '';
   const nDone = payload.stats ? `${payload.stats.combined_settled_count}/${payload.stats.target_n}` : '-';
   return [
-    `*AATAS Deterministik — Sinyal Pekan ${s.week}*${tag}`,
-    `Arah: *${s.action} ${s.pair}* (Long ${s.long_ccy} / Short ${s.short_ccy})`,
-    `Mode: PAPER_ONLY | Ref Jumat: ${s.fri_close_ref} | 1R wATR: ${s.atr20_weekly_1R}`,
+    `*AATAS Deterministik — Sinyal Pekan ${escTgMd(s.week)}*${tag}`,
+    `Arah: *${escTgMd(s.action)} ${escTgMd(s.pair)}* (Long ${escTgMd(s.long_ccy)} / Short ${escTgMd(s.short_ccy)})`,
+    `Mode: \`PAPER_ONLY\` | Ref Jumat: ${s.fri_close_ref} | 1R wATR: ${s.atr20_weekly_1R}`,
     `Skor: ${scoreStr}`,
     `Progres: ${nDone} | Hash: \`${String(s.hash || '').slice(0, 12)}\``,
   ].join('\n');
@@ -1991,10 +1995,10 @@ function formatAatasDetSettleTelegram(payload) {
     return '*AATAS Deterministik — Settle Gagal*\nRespons server kosong atau tidak valid.';
   }
   if (!payload.ok) {
-    return `*AATAS Deterministik — Settle Tertunda/Gagal*\nPekan: ${payload.week || '-'}\nAlasan: ${payload.reason || payload.error || 'tidak diketahui'}`;
+    return `*AATAS Deterministik — Settle Tertunda/Gagal*\nPekan: ${escTgMd(payload.week || '-')}\nAlasan: ${escTgMd(payload.reason || payload.error || 'tidak diketahui')}`;
   }
   if (payload.skipped) {
-    return `*AATAS Deterministik — Settle Dilewati*\nPekan: ${payload.week || payload.entry?.week || '-'}\nAlasan: ${payload.reason || 'sudah diproses'}`;
+    return `*AATAS Deterministik — Settle Dilewati*\nPekan: ${escTgMd(payload.week || payload.entry?.week || '-')}\nAlasan: ${escTgMd(payload.reason || 'sudah diproses')}`;
   }
   const e = payload.entry || {};
   const st = e.settled || {};
@@ -2003,8 +2007,8 @@ function formatAatasDetSettleTelegram(payload) {
   const m2_2x = stats.engine2_2x || {};
   const fmtR = (v) => (v == null ? '-' : `${Number(v) >= 0 ? '+' : ''}${Number(v).toFixed(3)}R`);
   return [
-    `*AATAS Deterministik — Hasil Pekan ${e.week || '-'}*`,
-    `Posisi: *${e.action || '-'} ${e.pair || '-'}* (${st.entry_day || '-'} -> ${st.exit_day || '-'})`,
+    `*AATAS Deterministik — Hasil Pekan ${escTgMd(e.week || '-')}*`,
+    `Posisi: *${escTgMd(e.action || '-')} ${escTgMd(e.pair || '-')}* (${escTgMd(st.entry_day || '-')} -> ${escTgMd(st.exit_day || '-')})`,
     `Harga: ${st.px_in ?? '-'} -> ${st.px_out ?? '-'}`,
     `Hasil: 1x *${fmtR(st.r_net_1x)}* | 2x *${fmtR(st.r_net_2x)}* (Gross ${fmtR(st.r_gross)})`,
     `Kumulatif E2: 1x ${fmtR(m2_1x.net_r)} | 2x ${fmtR(m2_2x.net_r)} | MaxDD 2x: ${m2_2x.max_dd ?? 0}R`,

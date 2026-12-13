@@ -438,8 +438,8 @@ test('vps/daemon.js: formatter Telegram signal/settle/DATA_STALE dan runAatasDet
     cutoff_friday: '2026-12-11',
     freshness: { issues: ['yield_JPY_stale:2026-11-30(11d>7d)'] },
   });
-  assert.ok(staleMsg.includes('DATA_STALE'));
-  assert.ok(staleMsg.includes('yield_JPY_stale'));
+  assert.ok(staleMsg.includes('`DATA_STALE`'));
+  assert.ok(staleMsg.includes('yield\\_JPY\\_stale'));
 
   const okSigMsg = daemon.formatAatasDetSignalTelegram({
     ok: true,
