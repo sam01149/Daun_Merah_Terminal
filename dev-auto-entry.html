@@ -406,6 +406,7 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
          semua tetap ditampilkan penuh (tidak ada yang disembunyikan/dihapus), cuma
          dikasih jalan pintas lompat-ke-bagian supaya tidak perlu scroll manual terus. -->
     <div class="quicknav">
+      <a href="#card-aatas-det">AATAS Deterministik</a>
       <a class="aatas-control" href="#card-saldo">Saldo DeepSeek</a>
       <a href="#card-gate">Gate Plan U</a>
       <a href="#card-operation">Operasional &amp; Kebijakan</a>
@@ -416,6 +417,18 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
       <a href="#card-calib">Kalibrasi Confidence</a>
       <a href="#card-symbols">Per Pair</a>
       <a href="#card-recent">Riwayat Setup</a>
+    </div>
+
+    <div class="card" id="card-aatas-det">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <h2>AATAS Deterministik — Uji Maju Dua Mesin</h2>
+        <button id="btnRefreshDet" type="button">Muat Ulang</button>
+      </div>
+      <details class="section-note"><summary>Penjelasan dan batas bukti</summary><p class="hint">Panel terpisah dan hanya-baca untuk Mesin 2 (E2_20_60_FROZEN_V1: Reversal FX 20d/60d + Carry Yield 2Y + Momentum Yield 2Y 60d) dalam mode PAPER_ONLY (nol biaya AI, nol uang riil, terisolasi dari setup_log_auto:v1). Gerbang pembuktian ke broker terkunci sampai minimal 100 transaksi maju tertutup, CI95 lebih besar dari 0 pada biaya 2x, dan DSR minimal 0,95.</p></details>
+      <div id="aatasDetSummary" class="grid"><div class="empty">Belum dimuat — klik Muat Ulang.</div></div>
+      <div id="aatasDetActive" style="margin-top:12px;"></div>
+      <div id="aatasDetYields" style="margin-top:12px;"></div>
+      <div id="aatasDetHistory" style="margin-top:12px;"></div>
     </div>
 
     <div class="card" id="card-global">
@@ -1555,9 +1568,113 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
     }
   }
 
+  async function loadAatasDet(){
+    const secret = getSecret();
+    if (!secret) return;
+    const sumEl = document.getElementById('aatasDetSummary');
+    const actEl = document.getElementById('aatasDetActive');
+    const yldEl = document.getElementById('aatasDetYields');
+    const histEl = document.getElementById('aatasDetHistory');
+    if (!sumEl) return;
+    let status = 0, json = null, errMsg = null;
+    try {
+      const opts = {
+        method: 'GET',
+        headers: { 'x-admin-secret': secret, 'x-cron-secret': secret },
+      };
+      if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) {
+        opts.signal = AbortSignal.timeout(65000);
+      }
+      const r = await fetch('/api/admin?action=aatas_det&op=status', opts);
+      status = r.status;
+      json = await r.json().catch(() => null);
+    } catch (e) { errMsg = e.message; }
+    if (getSecret() !== secret) return;
+    if (errMsg || status !== 200 || !json || !json.ok) {
+      const msg = status === 401
+        ? 'Kunci akses administrator tidak valid.'
+        : `Gagal memuat status AATAS Deterministik (${errMsg || (json && json.error) || 'HTTP ' + status}).`;
+      sumEl.innerHTML = `<div class="empty">${esc(msg)}</div>`;
+      actEl.innerHTML = '';
+      yldEl.innerHTML = '';
+      histEl.innerHTML = '';
+      return;
+    }
+
+    const st = json.stats || {};
+    const m1 = st.engine2_1x || {};
+    const m2 = st.engine2_2x || {};
+    const fmtR = (v) => (v == null ? '-' : `${Number(v) >= 0 ? '+' : ''}${Number(v).toFixed(3)}R`);
+    const fmtNum = (v, d = 3) => (v == null ? '-' : Number(v).toFixed(d));
+    const gateLabel = st.gate_passed ? 'LULUS (Siap Review)' : 'TERKUNCI (PAPER_ONLY)';
+    sumEl.innerHTML = [
+      statBlock('Mode & Status', `${json.mode || 'PAPER_ONLY'} / ${json.enabled ? 'Aktif' : 'Nonaktif'}`, json.enabled ? 'green' : ''),
+      statBlock('Progres Uji Maju', `${st.combined_settled_count || 0} / ${st.target_n || 100} (${st.progress_pct || 0}%)`),
+      statBlock('Net R (1x / 2x)', `${fmtR(m1.net_r)} / ${fmtR(m2.net_r)}`, (m2.net_r || 0) > 0 ? 'green' : (m2.net_r || 0) < 0 ? 'red' : ''),
+      statBlock('MaxDD (1x / 2x)', `${fmtNum(m1.max_dd, 2)}R / ${fmtNum(m2.max_dd, 2)}R`),
+      statBlock('Sharpe / DSR (2x)', `${fmtNum(m2.sr_ann, 2)} / ${fmtNum(m2.dsr, 3)}`),
+      statBlock('Win Rate (1x)', m1.win_rate == null ? '-' : `${m1.win_rate}%`),
+      statBlock('Gerbang Broker', gateLabel, st.gate_passed ? 'green' : ''),
+    ].join('');
+
+    const active = Array.isArray(json.active_signals) ? json.active_signals : [];
+    if (!active.length) {
+      actEl.innerHTML = '<div class="empty">Belum ada sinyal aktif pekan ini.</div>';
+    } else {
+      actEl.innerHTML = '<h3 class="subhead">Sinyal Aktif Pekan Ini</h3>' + active.map((s) => {
+        const scoreRow = s.scores
+          ? Object.entries(s.scores).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}: ${Number(v) >= 0 ? '+' : ''}${Number(v).toFixed(4)}`).join(' · ')
+          : '-';
+        return `<div class="grid" style="margin-bottom:8px;">
+          ${statBlock('Pekan / Cutoff', `${s.week} (Jumat ${s.cutoff_friday || '-'})`)}
+          ${statBlock('Arah & Pair', `${s.action} ${s.pair}`, s.dir > 0 ? 'green' : 'red')}
+          ${statBlock('Long / Short', `${s.long_ccy || '-'} / ${s.short_ccy || '-'}`)}
+          ${statBlock('Ref Jumat / 1R wATR', `${s.fri_close_ref ?? '-'} / ${s.atr20_weekly_1R ?? '-'}`)}
+          ${statBlock('Hash Integritas', String(s.hash || '-').slice(0, 12))}
+        </div><p class="hint" style="margin-top:0;">Skor 5 mata uang: ${esc(scoreRow)}</p>`;
+      }).join('');
+    }
+
+    const yh = json.yield_health || {};
+    const cMap = yh.currencies || {};
+    const yRows = ['USD', 'EUR', 'JPY', 'CAD', 'GBP'].map((c) => {
+      const info = cMap[c] || {};
+      const statusTxt = info.ok ? 'Segar' : 'Perlu cek';
+      return `<tr><td>${esc(c)}</td><td>${esc(info.latest || '-')}</td><td>${info.age_days == null ? '-' : esc(info.age_days + ' hari')}</td><td>${esc(info.count || 0)}</td><td class="${info.ok ? 'green' : 'red'}">${esc(statusTxt)}</td></tr>`;
+    }).join('');
+    yldEl.innerHTML = `<h3 class="subhead">Kesehatan Cache Yield 2Y (Update: ${esc(yh.updated_utc ? fmtTs(yh.updated_utc) : 'belum di-seed')})</h3>
+      <div style="overflow-x:auto"><table><thead><tr><th>Mata Uang</th><th>Tanggal Terbaru</th><th>Umur</th><th>Jumlah Hari</th><th>Status</th></tr></thead><tbody>${yRows}</tbody></table></div>`;
+
+    const entries = Array.isArray(json.entries) ? json.entries : [];
+    if (!entries.length) {
+      histEl.innerHTML = '<div class="empty">Ledger uji maju masih kosong.</div>';
+    } else {
+      const rows = entries.map((e) => {
+        const s = e.settled || null;
+        return `<tr>
+          <td>${esc(e.week)}</td>
+          <td>${esc(e.action)} ${esc(e.pair)}</td>
+          <td>${esc(e.fri_close_ref ?? '-')}</td>
+          <td>${esc(e.atr20_weekly_1R ?? '-')}</td>
+          <td>${s ? esc(`${s.px_in} -> ${s.px_out}`) : '-'}</td>
+          <td>${s ? esc(fmtR(s.r_gross)) : '-'}</td>
+          <td>${s ? esc(fmtR(s.r_net_1x)) : '-'}</td>
+          <td>${s ? esc(fmtR(s.r_net_2x)) : '-'}</td>
+          <td>${esc(e.status || '-')}</td>
+          <td><code>${esc(String(e.hash || '-').slice(0, 10))}</code></td>
+        </tr>`;
+      }).join('');
+      histEl.innerHTML = `<h3 class="subhead">Riwayat Transaksi Uji Maju (${entries.length})</h3>
+        <div style="overflow-x:auto"><table><thead><tr><th>Pekan</th><th>Posisi</th><th>Ref Jumat</th><th>1R wATR</th><th>Masuk -&gt; Keluar</th><th>Gross</th><th>Net 1x</th><th>Net 2x</th><th>Status</th><th>Hash</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    }
+  }
+  const btnRefreshDet = document.getElementById('btnRefreshDet');
+  if (btnRefreshDet) btnRefreshDet.addEventListener('click', loadAatasDet);
+
   async function loadDashboard(){
     const secret = getSecret();
     if (!secret) return;
+    loadAatasDet().catch(() => {});
     const { status, json } = await api('setup_stats', { query: { scope: 'auto', source: 'dashboard' }, silent: true });
     if (getSecret() !== secret) return;
     const mode = document.getElementById('dashboardMode');

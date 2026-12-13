@@ -52,6 +52,7 @@ const {
   mergeEntryOptimizationShadow,
   applyEntryOptimizationShadow,
 } = require('./_aatas_entry_optimization');
+const { handleAatasDet } = require('./_aatas_det_handler');
 
 // Keputusan user 2026-10-02: selama fase pengumpulan data, Gate B tidak boleh
 // menghentikan kandidat baru berdasarkan rolling realized-R. Kode/perhitungannya
@@ -192,7 +193,8 @@ module.exports = async function handler(req, res) {
   if (action === 'push_subscribe_dev') return pushSubscribeDevHandler(req, res);
   if (action === 'price_alerts')       return priceAlertsHandler(req, res);
   if (action === 'setup_log_archive')  return setupLogArchiveHandler(req, res);
-  return res.status(400).json({ error: 'Missing ?action= — use health, redis-keys, admin-prompts, push, inflation_staleness_check, fundamental_get, fundamental_seed, fundamental_refresh, fundamental_analysis, journal_import, circuit-reset, circuit-status, deepseek_balance, gdpnow, ohlcv_sync, ohlcv_read, ohlcv_chart, ohlcv_analyze, ohlcv_critic, ohlcv_dashboard, smart_bias, institution_views, statsnz_core, fso_core, prime_execution, setup_stats, setup_override, position_review, friday_tighten, polymarket, push_subscribe_dev, price_alerts, or setup_log_archive' });
+  if (action === 'aatas_det')          return handleAatasDet(req, res, { isCron, redisCmd });
+  return res.status(400).json({ error: 'Missing ?action= — use health, redis-keys, admin-prompts, push, inflation_staleness_check, fundamental_get, fundamental_seed, fundamental_refresh, fundamental_analysis, journal_import, circuit-reset, circuit-status, deepseek_balance, gdpnow, ohlcv_sync, ohlcv_read, ohlcv_chart, ohlcv_analyze, ohlcv_critic, ohlcv_dashboard, smart_bias, institution_views, statsnz_core, fso_core, prime_execution, setup_stats, setup_override, position_review, friday_tighten, polymarket, push_subscribe_dev, price_alerts, setup_log_archive, or aatas_det' });
 };
 
 // ── Shared Redis helper ────────────────────────────────────────────────────────
@@ -820,6 +822,8 @@ const KEY_REGISTRY = [
   { key: 'push_subs_dev',      owner: 'api/admin.js',          ttl_expected: null,   note: 'HSET push subscriptions dev-only (alert TP/SL setup_log_auto:v1) endpoint → JSON, terpisah dari push_subs publik' },
   { key: 'aatas_ai_health:v1', owner: 'api/admin.js',          ttl_expected: null,   note: 'Status operasional AI AATAS (unavailable dipertahankan hingga sukses; available TTL 24j), dibaca konsol developer' },
   { key: 'aatas_ai_alert:v1',  owner: 'api/admin.js',          ttl_expected: 21600,  note: 'Dedup alert Telegram/PWA kesehatan AI AATAS, maksimum satu alert gagal per 6 jam' },
+  { key: 'aatas_det:yield_cache:v1', owner: 'api/_aatas_det_handler.js', ttl_expected: null, note: 'PLAN AK: cache rolling 140 hari yield 2Y harian resmi (USD/EUR/JPY/CAD/GBP)' },
+  { key: 'aatas_det:ledger:v1',      owner: 'api/_aatas_det_handler.js', ttl_expected: null, note: 'PLAN AK: ledger uji maju deterministik E2_20_60_FROZEN_V1 (PAPER_ONLY, terisolasi dari setup_log_auto:v1)' },
   { key: 'seen_guids_set',     owner: 'api/admin.js',          ttl_expected: 86400,  note: 'Redis SET of seen RSS GUIDs for push dedup (SADD/SMEMBERS, atomic)' },
   { key: 'push_lock',          owner: 'api/admin.js',          ttl_expected: 55,     note: 'Distributed lock to prevent concurrent push cron runs' },
   { key: 'sizing_history:*',   owner: 'api/sizing-history.js', ttl_expected: null,   note: 'Sorted set: sizing calculations per device (max 10 entries)' },

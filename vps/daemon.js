@@ -1940,6 +1940,134 @@ function startScheduler() {
     cron.schedule(`0 ${FRIDAY_TIGHTEN_HOUR_UTC} * * 5`, () => runFridayTightenCycle().catch(e => console.warn('daemon: runFridayTightenCycle gagal:', e.message)));
     if (process.env.AATAS_PAUSED === '0') console.log(`daemon: tighten preventif Jumat aktif @ jam ${FRIDAY_TIGHTEN_HOUR_UTC}:00 UTC (4 jam sebelum tutup)`);
   }
+
+  // PLAN AK: AATAS Deterministik Dua Mesin (E2_20_60_FROZEN_V1, PAPER_ONLY)
+  // Digerbang oleh AATAS_DET_ENABLED === '1' (terpisah penuh dari AATAS_PAUSED).
+  // Jadwal murni UTC (bebas DST):
+  //   - Minggu 22:00 UTC (Senin 05:00 WIB): bekukan sinyal pekan ini (bantalan 2 jam sebelum 07:00 WIB)
+  //   - Sabtu  00:00 UTC (Sabtu 07:00 WIB): settle pekan selesai + lapor progres N/100
+  if (process.env.AATAS_DET_ENABLED === '1') {
+    cron.schedule('0 22 * * 0', () => runAatasDetCycle('signal').catch(e => console.warn('daemon: aatas_det signal gagal:', e.message)), { timezone: 'UTC' });
+    cron.schedule('0 0 * * 6', () => runAatasDetCycle('settle').catch(e => console.warn('daemon: aatas_det settle gagal:', e.message)), { timezone: 'UTC' });
+    console.log('daemon: PLAN AK AATAS Deterministik aktif — signal Minggu 22:00 UTC (Senin 05:00 WIB) & settle Sabtu 00:00 UTC (Sabtu 07:00 WIB)');
+  } else {
+    console.log('daemon: PLAN AK AATAS Deterministik nonaktif (set AATAS_DET_ENABLED=1 untuk mengaktifkan)');
+  }
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// PLAN AK: Penjadwal & Notifikasi Telegram AATAS Deterministik (E2_20_60)
+// Terisolasi penuh dari AATAS LLM lama dan tidak pernah menjatuhkan heartbeat.
+// ══════════════════════════════════════════════════════════════════════════
+function formatAatasDetSignalTelegram(payload) {
+  if (!payload || typeof payload !== 'object') {
+    return '*AATAS Deterministik — Sinyal Gagal*\nRespons server kosong atau tidak valid.';
+  }
+  if (payload.code === 'DATA_STALE') {
+    const issues = Array.isArray(payload.freshness?.issues) ? payload.freshness.issues.join(', ') : 'tidak diketahui';
+    return `*AATAS Deterministik — PERINGATAN DATA BASI*\nPekan: ${payload.week || '-'}\nCutoff Jumat: ${payload.cutoff_friday || '-'}\nStatus: DATA_STALE (sinyal ditolak)\nDetail: ${issues}`;
+  }
+  if (!payload.ok) {
+    return `*AATAS Deterministik — Sinyal Gagal*\nDetail: ${payload.error || 'error tidak diketahui'}`;
+  }
+  const s = payload.signal;
+  if (!s) return `*AATAS Deterministik — Sinyal*\nDilewati (${payload.reason || 'tanpa sinyal'}).`;
+  const scoreStr = s.scores
+    ? Object.entries(s.scores).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}:${v >= 0 ? '+' : ''}${Number(v).toFixed(2)}`).join(' | ')
+    : '-';
+  const tag = payload.skipped ? ' (sudah beku sebelumnya)' : '';
+  const nDone = payload.stats ? `${payload.stats.combined_settled_count}/${payload.stats.target_n}` : '-';
+  return [
+    `*AATAS Deterministik — Sinyal Pekan ${s.week}*${tag}`,
+    `Arah: *${s.action} ${s.pair}* (Long ${s.long_ccy} / Short ${s.short_ccy})`,
+    `Mode: PAPER_ONLY | Ref Jumat: ${s.fri_close_ref} | 1R wATR: ${s.atr20_weekly_1R}`,
+    `Skor: ${scoreStr}`,
+    `Progres: ${nDone} | Hash: \`${String(s.hash || '').slice(0, 12)}\``,
+  ].join('\n');
+}
+
+function formatAatasDetSettleTelegram(payload) {
+  if (!payload || typeof payload !== 'object') {
+    return '*AATAS Deterministik — Settle Gagal*\nRespons server kosong atau tidak valid.';
+  }
+  if (!payload.ok) {
+    return `*AATAS Deterministik — Settle Tertunda/Gagal*\nPekan: ${payload.week || '-'}\nAlasan: ${payload.reason || payload.error || 'tidak diketahui'}`;
+  }
+  if (payload.skipped) {
+    return `*AATAS Deterministik — Settle Dilewati*\nPekan: ${payload.week || payload.entry?.week || '-'}\nAlasan: ${payload.reason || 'sudah diproses'}`;
+  }
+  const e = payload.entry || {};
+  const st = e.settled || {};
+  const stats = payload.stats || {};
+  const m2_1x = stats.engine2_1x || {};
+  const m2_2x = stats.engine2_2x || {};
+  const fmtR = (v) => (v == null ? '-' : `${Number(v) >= 0 ? '+' : ''}${Number(v).toFixed(3)}R`);
+  return [
+    `*AATAS Deterministik — Hasil Pekan ${e.week || '-'}*`,
+    `Posisi: *${e.action || '-'} ${e.pair || '-'}* (${st.entry_day || '-'} -> ${st.exit_day || '-'})`,
+    `Harga: ${st.px_in ?? '-'} -> ${st.px_out ?? '-'}`,
+    `Hasil: 1x *${fmtR(st.r_net_1x)}* | 2x *${fmtR(st.r_net_2x)}* (Gross ${fmtR(st.r_gross)})`,
+    `Kumulatif E2: 1x ${fmtR(m2_1x.net_r)} | 2x ${fmtR(m2_2x.net_r)} | MaxDD 2x: ${m2_2x.max_dd ?? 0}R`,
+    `Progres Uji Maju: *${stats.combined_settled_count ?? 0}/${stats.target_n ?? 100}* (${stats.progress_pct ?? 0}%)`,
+  ].join('\n');
+}
+
+async function triggerAatasDetWithRetry(op, {
+  fetchImpl = fetch,
+  retryDelayMs = TRIGGER_RETRY_DELAY_MS,
+} = {}) {
+  if (!CRON_SECRET) {
+    console.warn(`daemon: CRON_SECRET kosong, skip aatas_det op=${op}`);
+    return { ok: false, status: 0, body: { ok: false, error: 'CRON_SECRET kosong' } };
+  }
+  const url = `${APP_BASE_URL}/api/admin?action=aatas_det&op=${encodeURIComponent(op)}`;
+  const callOnce = async () => {
+    const r = await fetchImpl(url, {
+      method: 'POST',
+      headers: { 'x-cron-secret': CRON_SECRET },
+      signal: AbortSignal.timeout(CRON_REQUEST_TIMEOUT_MS),
+    });
+    const body = await r.json().catch(() => null);
+    console.log(`daemon: aatas_det op=${op} -> HTTP ${r.status}`);
+    return { ok: r.ok, status: r.status, body };
+  };
+
+  try {
+    const first = await callOnce();
+    if (first.ok || first.status === 422 || first.status === 400 || first.status === 401 || first.status === 503) {
+      return first;
+    }
+  } catch (e) {
+    console.warn(`daemon: aatas_det op=${op} percobaan 1 gagal:`, e.message);
+  }
+
+  console.warn(`daemon: aatas_det op=${op} retry sekali dalam ${retryDelayMs / 60000} menit`);
+  await new Promise(r => setTimeout(r, retryDelayMs));
+  try {
+    return await callOnce();
+  } catch (e) {
+    return { ok: false, status: 0, body: { ok: false, error: e.message } };
+  }
+}
+
+async function runAatasDetCycle(op, {
+  fetchImpl = fetch,
+  notify = sendTelegram,
+  retryDelayMs = TRIGGER_RETRY_DELAY_MS,
+} = {}) {
+  try {
+    const res = await triggerAatasDetWithRetry(op, { fetchImpl, retryDelayMs });
+    const payload = res.body || { ok: false, error: `HTTP ${res.status}` };
+    const msg = op === 'signal'
+      ? formatAatasDetSignalTelegram(payload)
+      : formatAatasDetSettleTelegram(payload);
+    await notify(msg);
+    return res;
+  } catch (e) {
+    console.warn(`daemon: runAatasDetCycle(${op}) exception:`, e.message);
+    await notify(`*AATAS Deterministik — Error (${op})*\n${e.message}`).catch(() => {});
+    return { ok: false, status: 0, body: { ok: false, error: e.message } };
+  }
 }
 
 // ══════════════════════════════════════════════════════════════════════════
@@ -2652,4 +2780,6 @@ module.exports = {
   POSNOTIFY_DEDUP_WINDOW_MS, POSNOTIFY_OVERLAP_THRESHOLD, ECON_RELEASE_WINDOW_MS,
   // Notifikasi Telegram posisi manual open (async, di-export untuk simulasi lokal manual):
   fetchOpenJournalPairs, checkOpenPositionNewsMatch, checkEconDataHighImpact,
+  // PLAN AK (pure/testable + async runner):
+  formatAatasDetSignalTelegram, formatAatasDetSettleTelegram, triggerAatasDetWithRetry, runAatasDetCycle,
 };
