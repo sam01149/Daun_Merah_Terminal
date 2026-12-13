@@ -6,7 +6,7 @@
 //   EUR: ECB Data API (SR_2Y)
 //   JPY: MOF Japan (jgbcme_all.csv untuk seed + jgbcme.csv live harian)
 //   CAD: Bank of Canada Valet (BD.CDN.2YR.DQ.YLD)
-//   GBP: Bank of England IADB (IUDSNPY, 5Y gilt par yield proxy sesuai riset beku)
+//   GBP: Bank of England nominal spot curve 2 tahun
 //
 // Harga FX harian 10 pair (5C):
 //   Primary: Yahoo Finance (staggered 2 batch x 5 pair)
@@ -20,11 +20,11 @@ const PAIRS_5C = [
   'EURGBP', 'EURCAD', 'GBPJPY', 'GBPCAD', 'CADJPY',
 ];
 
-const YIELD_CACHE_KEY = 'aatas_det:yield_cache:v1';
-const LEDGER_KEY = 'aatas_det:ledger:v1';
+const YIELD_CACHE_KEY = 'aatas_det:yield_cache:v2';
+const LEDGER_KEY = 'aatas_det:ledger:v2';
 const MAX_YIELD_DAYS = 140;
-const STALENESS_MAX_DAYS = 7;
-const MIN_FX_DAYS = 65;
+const STALENESS_MAX_DAYS = 4;
+const MIN_FX_DAYS = 61;
 
 const DEFAULT_HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
@@ -340,11 +340,9 @@ async function fetchOfficialYields({
       return { ccy: 'CAD', fetched: Object.keys(parsed).length };
     })(),
 
-    // GBP
+    // Cache V2 terpisah agar tenor lima tahun lama tidak tercampur.
     (async () => {
-      const url = `https://www.bankofengland.co.uk/boeapps/database/_iadb-fromshowcolumns.asp?csv.x=yes&Datefrom=01/Jan/${yearNow - 1}&Dateto=31/Dec/${yearNow}&SeriesCodes=IUDSNPY&CSVF=TN&UsingCodes=Y`;
-      const txt = await fetchTextWithRetry(url, fetchOpts);
-      const parsed = parseBoeGiltCsv(txt);
+      const parsed = await fetchGilt2Y(fetchImpl, existingYields.GBP || {}, nowIso);
       Object.assign(incoming.GBP, parsed);
       return { ccy: 'GBP', fetched: Object.keys(parsed).length };
     })(),
@@ -371,13 +369,74 @@ async function fetchOfficialYields({
   return { cache, sourceStatus };
 }
 
+async function parseGiltZip(bytes, archive) {
+  const { unzipSync } = require('fflate');
+  const { readSheet } = require('read-excel-file/node');
+  const sheets = unzipSync(bytes, { filter: file =>
+    file.originalSize < 30000000 && (archive
+      ? /^GLC Nominal daily data_\d{4} to present[.]xlsx$/i.test(file.name)
+      : file.name === 'GLC Nominal daily data current month.xlsx') });
+  const files = Object.values(sheets);
+  if (files.length !== 1) throw new Error('Arsip kurva nominal tidak dikenal');
+  const rows = await readSheet(Buffer.from(files[0]), '4. spot curve');
+  const header = rows.find(row => String(row[0]).trim() === 'years:');
+  if (!header || header[4] !== 2) throw new Error('Tenor GBP 2 tahun tidak tersedia');
+  const series = {};
+  for (const row of rows) {
+    if (row[0] instanceof Date && Number.isFinite(row[4])) series[row[0].toISOString().slice(0,10)] = row[4];
+  }
+  if (!Object.keys(series).length) throw new Error('Data GBP kosong');
+  return series;
+}
+
+async function fetchGilt2Y(fetchImpl, prior, nowIso) {
+  async function load(archive) {
+    const file = archive ? 'glcnominalddata' : 'latest-yield-curve-data';
+    const url = 'https://www.bankofengland.co.uk/-/media/boe/files/statistics/yield-curves/' + file + '.zip';
+    const r = await fetchImpl(url, { signal: AbortSignal.timeout(25000), headers: DEFAULT_HEADERS });
+    if (!r.ok) throw new Error('BoE HTTP ' + r.status);
+    return parseGiltZip(new Uint8Array(await r.arrayBuffer()), archive);
+  }
+  const dates = Object.keys(prior).sort();
+  const needHistory = dates.length < 70 || diffCalendarDays(nowIso.slice(0,10), dates.at(-1)) > 9;
+  const [past, latest] = await Promise.all([needHistory ? load(true) : {}, load(false)]);
+  return { ...past, ...latest };
+}
+
+function checkSymbol(meta, pair) {
+  if (meta?.symbol !== pair + '=X' && !(pair === 'USDJPY' && meta?.symbol === 'JPY=X')) {
+    throw new Error('Simbol Yahoo tidak cocok ' + pair);
+  }
+}
+
+async function fetchExactHours(pair, week, fetchImpl = fetch) {
+  const start = Date.parse(week + 'T00:00:00Z') / 1000;
+  const end = start + 116 * 3600;
+  const url = 'https://query1.finance.yahoo.com/v8/finance/chart/' + pair + '%3DX?period1=' + start + '&period2=' + (end+3600) + '&interval=1h';
+  const raw = await fetchTextWithRetry(url, { fetchImpl, retries: 1, timeoutMs: 12000 });
+  const r = JSON.parse(raw)?.chart?.result?.[0];
+  checkSymbol(r?.meta, pair);
+  if (!['1h','60m'].includes(r.meta.dataGranularity)) throw new Error('Interval harga bukan H1');
+  return [start,end].map(ts => {
+    const i = r.timestamp.indexOf(ts);
+    const px = r.indicators.quote[0].open[i];
+    if (i < 0 || r.timestamp.lastIndexOf(ts) !== i || !Number.isFinite(px) || px <= 0) {
+      throw new Error('Harga tepat UTC tidak tersedia untuk ' + pair);
+    }
+    return px;
+  });
+}
+
 function epochToUtcDate(epochSec) {
   return new Date(Number(epochSec) * 1000).toISOString().slice(0, 10);
 }
 
-function parseYahooChartJson(obj) {
+function parseYahooChartJson(obj, pair, timestamps = {}) {
   const r0 = obj?.chart?.result?.[0];
   if (!r0) return {};
+  if (pair) checkSymbol(r0.meta, pair);
+  if (r0.meta?.exchangeTimezoneName !== 'Europe/London') throw new Error('Zona waktu FX tidak dikenal');
+  const formatter = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/London', dateStyle:'short', timeStyle:'medium' });
   const ts = Array.isArray(r0.timestamp) ? r0.timestamp : [];
   const q = r0.indicators?.quote?.[0] || {};
   const opens = q.open || [];
@@ -393,9 +452,12 @@ function parseYahooChartJson(obj) {
     if (o == null || h == null || l == null || c == null) continue;
     const no = Number(o), nh = Number(h), nl = Number(l), nc = Number(c);
     if (!Number.isFinite(no) || !Number.isFinite(nh) || !Number.isFinite(nl) || !Number.isFinite(nc)) continue;
-    if (no <= 0 || nc <= 0) continue;
-    const dt = epochToUtcDate(ts[i]);
-    bars[dt] = [no, nh, nl, nc];
+    if (no <= 0 || nc <= 0 || !Number.isSafeInteger(ts[i])) continue;
+    const [dt, time] = formatter.format(new Date(ts[i]*1000)).split(' ');
+    if (time !== '00:00:00' || [0,6].includes(new Date(dt).getUTCDay()) || nl <= 0 || nh < nl) continue;
+    if (bars[dt]) throw new Error('Tanggal FX duplikat ' + dt);
+    timestamps[dt] = ts[i];
+    bars[dt] = [no, Math.max(nh,no,nc), Math.min(nl,no,nc), nc];
   }
   return bars;
 }
@@ -427,9 +489,10 @@ async function fetchSingleFxDaily(pair, {
   let yahooErr = null;
   try {
     const txt = await fetchTextWithRetry(url, { timeoutMs, retries, fetchImpl, retryDelayMs });
-    const parsed = parseYahooChartJson(JSON.parse(txt));
+    const timestamps = {};
+    const parsed = parseYahooChartJson(JSON.parse(txt), pair, timestamps);
     if (Object.keys(parsed).length >= MIN_FX_DAYS) {
-      return { bars: parsed, source: 'yahoo' };
+      return { bars: parsed, source: 'yahoo', timestamps };
     }
     yahooErr = new Error(`Yahoo ${pair} hanya ${Object.keys(parsed).length} hari`);
   } catch (e) {
@@ -488,6 +551,7 @@ async function fetchFxDailyAll({
   batchDelayMs = 200,
 } = {}) {
   const fx = {};
+  const timestamps = {};
   const sources = {};
   const errors = {};
   const batches = [pairs.slice(0, 5), pairs.slice(5)];
@@ -505,6 +569,7 @@ async function fetchFxDailyAll({
       if (r.status === 'fulfilled') {
         fx[pair] = r.value.bars;
         sources[pair] = r.value.source;
+        timestamps[pair] = r.value.timestamps;
       } else {
         fx[pair] = {};
         sources[pair] = 'error';
@@ -512,7 +577,7 @@ async function fetchFxDailyAll({
       }
     }
   }
-  return { fx, sources, errors };
+  return { fx, sources, errors, timestamps };
 }
 
 function diffCalendarDays(dateIsoA, dateIsoB) {
@@ -523,8 +588,8 @@ function diffCalendarDays(dateIsoA, dateIsoB) {
 }
 
 // Guard kesegaran data sebelum membekukan sinyal:
-// - Setiap yield 2Y harus punya data <= cutoffFriday, umur <= 7 hari kalender, dan >= 61 observasi (untuk chg60d).
-// - Setiap 10 pair FX harus punya >= 65 hari kerja <= cutoffFriday dan tanggal terakhir <= 7 hari kalender.
+// - Setiap yield 2Y harus punya data <= cutoffFriday, umur <= 4 hari kalender, dan >= 61 observasi (untuk chg60d).
+// - Setiap 10 pair FX harus punya >= 61 hari kerja <= cutoffFriday dan tanggal terakhir <= 2 hari kalender.
 function validateDataFreshness({
   yields,
   fx,
@@ -533,6 +598,9 @@ function validateDataFreshness({
   minFxDays = MIN_FX_DAYS,
 }) {
   const issues = [];
+  function hasGap(dates) {
+    return dates.slice(-61).some((d,i,a) => i && diffCalendarDays(d,a[i-1]) > 10);
+  }
   const yieldAgeDays = {};
   const fxCounts = {};
 
@@ -544,6 +612,7 @@ function validateDataFreshness({
       yieldAgeDays[c] = null;
       continue;
     }
+    if (hasGap(dates) || dates.slice(-61).some(d => !Number.isFinite(series[d]))) issues.push('yield_gap_' + c);
     const latest = dates[dates.length - 1];
     const age = diffCalendarDays(cutoffFriday, latest);
     yieldAgeDays[c] = age;
@@ -563,8 +632,9 @@ function validateDataFreshness({
       }
       const latest = dates[dates.length - 1];
       const age = diffCalendarDays(cutoffFriday, latest);
-      if (age > maxStaleDays) {
-        issues.push(`fx_${p}_stale:${latest}(${age}d>${maxStaleDays}d)`);
+      if (hasGap(dates)) issues.push('fx_gap_' + p);
+      if (age > Math.min(2, maxStaleDays)) {
+        issues.push(`fx_${p}_stale:${latest}(${age}d>${Math.min(2,maxStaleDays)}d)`);
       }
     }
   }
@@ -579,6 +649,7 @@ function validateDataFreshness({
 }
 
 module.exports = {
+  parseGiltZip, fetchExactHours,
   YLD_CCYS,
   PAIRS_5C,
   YIELD_CACHE_KEY,

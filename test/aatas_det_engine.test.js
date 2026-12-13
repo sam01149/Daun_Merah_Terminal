@@ -99,7 +99,7 @@ test('mergeYieldCache: gabungkan data baru, pertahankan histori lama, pangkas ma
   assert.equal(merged.yields.USD['2026-06-15'], 4.99);
 });
 
-test('validateDataFreshness: lolos saat segar, tolak DATA_STALE saat yield >7 hari atau FX <65 hari', () => {
+test('validateDataFreshness: lolos saat segar, tolak DATA_STALE saat yield >4 hari atau FX <65 hari', () => {
   const yields = {};
   for (const c of dataMod.YLD_CCYS) {
     yields[c] = {};
@@ -187,7 +187,7 @@ test('computeSignal: paritas persis 4+ desimal pada pekan 2026-12-14 (BUY GBPCAD
       }
     }
     const sig = engine.computeSignal({ weekMonday: '2026-12-14', yields, fx, generatedUtc: '2026-12-13T22:00:00Z' });
-    assert.equal(sig.engine, 'E2_20_60_FROZEN_V1');
+    assert.equal(sig.engine, 'E2_20_60_V2');
     assert.equal(sig.week, '2026-12-14');
     assert.equal(sig.cutoff_friday, '2026-12-11');
     assert.ok(engine.verifySignalHash(sig));
@@ -234,20 +234,16 @@ test('computeSettlement: hitung gross, net 1x, net 2x dengan biaya MIFX + 1 pip 
     action: 'BUY',
     atr20_weekly_1R: 0.02,
   };
-  const fx = {
-    GBPCAD: {
-      '2026-12-07': [1.8500, 1.8550, 1.8480, 1.8530],
-      '2026-12-08': [1.8530, 1.8600, 1.8510, 1.8580],
-      '2026-12-09': [1.8580, 1.8650, 1.8560, 1.8620],
-      '2026-12-10': [1.8620, 1.8720, 1.8600, 1.8700],
-      '2026-12-11': [1.8700, 1.8750, 1.8680, 1.8700],
-    },
-  };
-  const res = engine.computeSettlement({ entry, fx, settledUtc: '2026-12-12T00:00:00Z' });
+  entry.terms = engine.MIFX_TERMS.GBPCAD;
+  const quotes = { GBPCAD:[1.85,1.87], USDCAD:[1.35,1.35] };
+  const res = engine.computeSettlement({ entry, quotes, settledUtc: '2026-12-12T00:00:00Z' });
+  assert.ok(Math.abs(res.settled.r_net_2x - ((0.02-0.00046-1.85*0.07/9125-0.000135)/0.02)) < 1e-10);
+  assert.equal(engine.computeSettlement({entry,quotes,settledUtc:'2026-12-11T20:59:59Z'}).ok,false);
+  assert.equal(engine.computeSettlement({entry,quotes:{GBPCAD:quotes.GBPCAD},settledUtc:'2026-12-12T00:00:00Z'}).ok,false);
   assert.equal(res.ok, true);
   assert.equal(res.settled.entry_day, '2026-12-07');
   assert.equal(res.settled.exit_day, '2026-12-11');
-  assert.equal(res.settled.r_gross, 1.0);
+  assert.ok(Math.abs(res.settled.r_gross-1)<1e-10);
   // MIFX GBPCAD spread 1.3 + 1.0 slip = 2.3 pip = 0.00023; 0.00023 / 0.02 = 0.0115R
   assert.ok(res.settled.r_net_1x < res.settled.r_gross);
   assert.ok(res.settled.r_net_2x < res.settled.r_net_1x);
@@ -275,7 +271,7 @@ test('computeDsrMinTrl & computePortfolioStats: hitung MaxDD, Sharpe, DSR, progr
   assert.equal(stats.settled_count, 3);
   assert.equal(stats.engine1_settled_count, 1);
   assert.equal(stats.combined_settled_count, 4);
-  assert.equal(stats.progress_pct, 4);
+  assert.equal(stats.progress_pct, 3);
   assert.equal(stats.gate_passed, false);
   assert.equal(stats.engine2_1x.net_r, 1.5);
   assert.equal(stats.engine2_1x.max_dd, 0.5);
@@ -311,6 +307,12 @@ function mockRes() {
 function makeMemoryRedis(initial = {}) {
   const store = new Map(Object.entries(initial));
   return async (cmd, key, val, ...rest) => {
+    if (cmd === 'EVAL') {
+      const [lock, ...argv] = rest;
+      if (val === 1 && store.get(lock) === argv[0]) return Number(store.delete(lock));
+      if (val === 2 && store.get(lock) === argv[1]) { store.set(argv[0],argv[2]);return 1; }
+      return 0;
+    }
     if (cmd === 'GET') return store.has(key) ? store.get(key) : null;
     if (cmd === 'SET') {
       if (rest.includes('NX') && store.has(key)) return null;
@@ -353,7 +355,7 @@ test('handleAatasDet: menolak non-cron (401), cek method (405), dan toggle AATAS
 
 test('handleAatasDet: op=signal idempoten per pekan & op=settle idempoten', async () => {
   const frozenEntry = {
-    engine: 'E2_20_60_FROZEN_V1',
+    engine: 'E2_20_60_V2',
     week: '2026-12-14',
     cutoff_friday: '2026-12-11',
     pair: 'GBPCAD',
@@ -363,8 +365,13 @@ test('handleAatasDet: op=signal idempoten per pekan & op=settle idempoten', asyn
     status: 'OPEN_PROSPECTIVE',
     settled: null,
   };
+  const inputs = {fx:{GBPCAD:{}},yields:{},timestamps:{}};
+  frozenEntry.input_hash=engine.computeSignalHash(inputs);
+  frozenEntry.terms=engine.MIFX_TERMS.GBPCAD;
+  frozenEntry.hash=engine.computeSignalHash(frozenEntry);
   const redisCmd = makeMemoryRedis({
-    [dataMod.LEDGER_KEY]: JSON.stringify({ engine: 'E2_20_60_FROZEN_V1', mode: 'PAPER_ONLY', entries: [frozenEntry] }),
+    ['aatas_det:inputs:v2:'+frozenEntry.input_hash]:JSON.stringify(inputs),
+    [dataMod.LEDGER_KEY]: JSON.stringify({ engine: 'E2_20_60_V2', mode: 'PAPER_ONLY', entries: [frozenEntry] }),
   });
 
   // Panggilan kedua op=signal untuk pekan sama -> skip aman tanpa fetch jaringan
@@ -380,30 +387,26 @@ test('handleAatasDet: op=signal idempoten per pekan & op=settle idempoten', asyn
   assert.equal(resSig.body.signal.pair, 'GBPCAD');
 
   // op=settle pada pekan yang sudah lengkap -> tulis SETTLED, panggilan kedua -> already_settled
-  const wkTimestamps = ['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18']
-    .map((d) => Math.floor(Date.parse(`${d}T00:00:00Z`) / 1000));
-  const paddedTs = [];
-  for (let i = 0; i < 65; i++) {
-    paddedTs.push(Math.floor(Date.parse(engine.addDaysIso('2026-09-10', i) + 'T00:00:00Z') / 1000));
-  }
-  const allTs = [...paddedTs, ...wkTimestamps];
-  const yahooPayload = {
-    chart: {
-      result: [{
-        timestamp: allTs,
-        indicators: {
-          quote: [{
-            open: allTs.map((_, i) => (i === allTs.length - 5 ? 1.85 : 1.86)),
-            high: allTs.map(() => 1.88),
-            low: allTs.map(() => 1.84),
-            close: allTs.map((_, i) => (i === allTs.length - 1 ? 1.87 : 1.86)),
-          }],
-        },
-      }],
-    },
+  const mockFetch = async url => {
+    const p = url.includes('USDCAD') ? 'USDCAD' : 'GBPCAD';
+    const yahooPayload = {chart:{result:[{
+      meta:{symbol:p+'=X',dataGranularity:'1h'},
+      timestamp:['2026-12-14T00:00:00Z','2026-12-18T20:00:00Z'].map(t=>Date.parse(t)/1000),
+      indicators:{quote:[{open:p==='GBPCAD'?[1.85,1.87]:[1.35,1.35]}]}
+    }]}};
+    return {ok:true, status:200, text:async()=>JSON.stringify(yahooPayload)};
   };
-  const mockFetch = async () => ({ ok: true, status: 200, text: async () => JSON.stringify(yahooPayload) });
-
+  const early = mockRes();
+  await handleAatasDet({method:'POST',query:{op:'settle',week:frozenEntry.week}},early,
+    {isCron:true,redisCmd,now:()=>new Date('2026-12-17T23:00:00Z'),fetchImpl:()=>assert.fail()});
+  assert.equal(early.code,422);
+  const original = await redisCmd('GET','aatas_det:inputs:v2:'+frozenEntry.input_hash);
+  await redisCmd('SET','aatas_det:inputs:v2:'+frozenEntry.input_hash,'{}');
+  const corrupt=mockRes();
+  await handleAatasDet({method:'POST',query:{op:'settle',week:frozenEntry.week}},corrupt,
+    {isCron:true,redisCmd,now:()=>new Date('2026-12-19T00:00:00Z'),fetchImpl:()=>assert.fail()});
+  assert.equal(corrupt.code,409);
+  await redisCmd('SET','aatas_det:inputs:v2:'+frozenEntry.input_hash,original);
   const resSettle1 = mockRes();
   await handleAatasDet(
     { method: 'POST', query: { op: 'settle', week: '2026-12-14' } },
@@ -413,7 +416,8 @@ test('handleAatasDet: op=signal idempoten per pekan & op=settle idempoten', asyn
   assert.equal(resSettle1.code, 200);
   assert.equal(resSettle1.body.skipped, false);
   assert.equal(resSettle1.body.entry.status, 'SETTLED');
-  assert.equal(resSettle1.body.entry.settled.r_gross, 1.0);
+  assert.ok(Math.abs(resSettle1.body.entry.settled.r_gross-1)<1e-10);
+  assert.ok(engine.verifySignalHash(resSettle1.body.entry));
 
   const resSettle2 = mockRes();
   await handleAatasDet(
@@ -489,4 +493,25 @@ test('isolasi UI: panel AATAS Deterministik ada di dev-auto-entry.html, timeout 
   assert.ok(devHtml.includes('/api/admin?action=aatas_det&op=status'));
   assert.ok(devHtml.includes('AbortSignal.timeout(65000)'));
   assert.equal(pubHtml.includes('aatas_det'), false);
+});
+
+test('Kalender London mempertahankan Senin saat DST dan menolak duplikat', () => {
+  const r = {meta:{symbol:'GBPCAD=X',exchangeTimezoneName:'Europe/London'},
+    timestamp:[Date.parse('2025-06-01T23:00:00Z')/1000],
+    indicators:{quote:[{open:[1],high:[1.2],low:[0.9],close:[1.3]}]}};
+  const obj={chart:{result:[r]}};
+  assert.deepEqual(dataMod.parseYahooChartJson(obj,'GBPCAD'),{'2025-06-02':[1,1.3,0.9,1.3]});
+  assert.throws(()=>dataMod.parseYahooChartJson(obj,'EURJPY'));
+  r.timestamp.push(r.timestamp[0]);
+  for(const v of Object.values(r.indicators.quote[0])) v.push(v[0]);
+  assert.throws(()=>dataMod.parseYahooChartJson(obj,'GBPCAD'));
+});
+test('Sinyal tidak dapat disusulkan setelah pembukaan dan ledger rusak tidak ditimpa',async()=>{
+  const req={method:'POST',query:{op:'signal',week:'2026-12-14'}};
+  const opts={isCron:true,now:()=>new Date('2026-12-14T00:00:00Z'),redisCmd:makeMemoryRedis()};
+  const res=mockRes();
+  await handleAatasDet(req,res,opts);
+  assert.equal(res.code,422);
+  opts.redisCmd=makeMemoryRedis({[dataMod.LEDGER_KEY]:'bad'});
+  await assert.rejects(handleAatasDet(req,mockRes(),opts));
 });

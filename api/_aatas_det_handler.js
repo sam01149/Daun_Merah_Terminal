@@ -24,12 +24,18 @@ async function readLedger(redisCmd) {
   const raw = await redisCmd('GET', dataMod.LEDGER_KEY);
   const parsed = safeJsonParse(raw, null);
   if (parsed && Array.isArray(parsed.entries)) {
+    const weeks = new Set();
+    for (const row of parsed.entries) {
+      if (row.engine !== engine.ENGINE_ID || weeks.has(row.week) || !engine.verifySignalHash(row)) throw new Error('Ledger V2 tidak valid');
+      weeks.add(row.week);
+    }
     return {
       engine: parsed.engine || engine.ENGINE_ID,
       mode: engine.ENGINE_MODE,
       entries: parsed.entries,
     };
   }
+  if (raw != null) throw new Error('Format ledger tidak valid');
   return engine.createEmptyLedger();
 }
 
@@ -61,19 +67,19 @@ function summarizeYieldHealth(yieldCache, refDateIso = new Date().toISOString().
   };
 }
 
-async function acquireLock(redisCmd, lockKey, ttlSec = 55) {
-  try {
-    const res = await redisCmd('SET', lockKey, '1', 'NX', 'EX', String(ttlSec));
-    return res === 'OK';
-  } catch (_) {
-    return true; // fail-open bila Redis tidak dukung argumen, tetap terlindungi cek idempoten
-  }
+async function acquireLock(redisCmd, lockKey, ttlSec) {
+  const token = require('node:crypto').randomUUID();
+  return await redisCmd('SET', lockKey, token, 'NX', 'EX', String(ttlSec)) === 'OK' ? token : null;
 }
 
-async function releaseLock(redisCmd, lockKey) {
-  try {
-    await redisCmd('DEL', lockKey);
-  } catch (_) { /* abaikan */ }
+async function releaseLock(redisCmd, key, token) {
+  await redisCmd('EVAL', "if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) else return 0 end", 1, key, token);
+}
+
+async function commitLedger(redisCmd, key, token, ledger) {
+  const script = "if redis.call('GET',KEYS[1])~=ARGV[1] then return 0 end redis.call('SET',KEYS[2],ARGV[2]) return 1";
+  const ok = await redisCmd('EVAL', script, 2, key, dataMod.LEDGER_KEY, token, JSON.stringify(ledger));
+  if (Number(ok) !== 1) throw new Error('Kunci ledger kedaluwarsa');
 }
 
 async function handleAatasDet(req, res, {
@@ -173,9 +179,13 @@ async function handleAatasDet(req, res, {
       });
     }
 
-    const lockKey = `aatas_det:lock:signal:${weekMonday}`;
+    const start = Date.parse(weekMonday+'T00:00:00Z');
+    const inWindow = at => at >= start-2*86400000 && at < start;
+    if (!dryRun && !inWindow(currentNow)) return res.status(422).json({ok:false,code:'OUTSIDE_SIGNAL_WINDOW'});
+    const lockKey = 'aatas_det:lock:v2';
+    let locked;
     if (!dryRun) {
-      const locked = await acquireLock(redisCmd, lockKey, 55);
+      locked = await acquireLock(redisCmd, lockKey, 55);
       if (!locked) {
         return res.status(200).json({
           ok: true,
@@ -200,7 +210,7 @@ async function handleAatasDet(req, res, {
         await redisCmd('SET', dataMod.YIELD_CACHE_KEY, JSON.stringify(cache));
       }
 
-      const { fx, sources: fxSources, errors: fxErrors } = await dataMod.fetchFxDailyAll({
+      const { fx, sources: fxSources, errors: fxErrors, timestamps } = await dataMod.fetchFxDailyAll({
         fetchImpl,
         redisCmd,
       });
@@ -210,6 +220,10 @@ async function handleAatasDet(req, res, {
         fx,
         cutoffFriday,
       });
+      if (dataMod.PAIRS_5C.some(p => fxSources[p] !== 'yahoo')) {
+        freshness.ok = false;
+        freshness.issues.push('unverified_fx_calendar');
+      }
       if (!freshness.ok) {
         return res.status(422).json({
           ok: false,
@@ -224,13 +238,21 @@ async function handleAatasDet(req, res, {
         });
       }
 
+      const generated = now();
+      if (!dryRun && !inWindow(generated)) return res.status(422).json({ok:false,code:'OUTSIDE_SIGNAL_WINDOW'});
       const signal = engine.computeSignal({
         weekMonday,
         yields: cache.yields,
         fx,
-        generatedUtc: currentNow.toISOString().replace(/\.\d{3}Z$/, 'Z'),
+        generatedUtc: generated.toISOString().replace(/\.\d{3}Z$/, 'Z'),
       });
 
+      if (!signal.terms) return res.status(422).json({ ok:false, code:'COST_UNVERIFIED', pair:signal.pair });
+      const subset = obj => Object.fromEntries(Object.keys(obj).filter(k=>k<=cutoffFriday).sort().slice(-61).map(k=>[k,obj[k]]));
+      const snapshot = obj => Object.fromEntries(Object.entries(obj).map(([k,v])=>[k,subset(v)]));
+      const inputs = { fx:snapshot(fx), timestamps:snapshot(timestamps), yields:snapshot(cache.yields) };
+      signal.input_hash = engine.computeSignalHash(inputs);
+      signal.hash = engine.computeSignalHash(signal);
       if (dryRun) {
         return res.status(200).json({
           ok: true,
@@ -257,9 +279,13 @@ async function handleAatasDet(req, res, {
         });
       }
 
+      if (!inWindow(now())) return res.status(422).json({ok:false,code:'OUTSIDE_SIGNAL_WINDOW'});
+      const saved = await redisCmd('SET', 'aatas_det:inputs:v2:'+signal.input_hash, JSON.stringify(inputs), 'NX');
+      if (saved !== 'OK' && engine.computeSignalHash(JSON.parse(await redisCmd('GET','aatas_det:inputs:v2:'+signal.input_hash))) !== signal.input_hash) throw new Error('Snapshot tidak valid');
+      if (!inWindow(now())) return res.status(422).json({ok:false,code:'OUTSIDE_SIGNAL_WINDOW'});
       latestLedger.entries.push(signal);
       latestLedger.entries.sort((a, b) => String(a.week || '').localeCompare(String(b.week || '')));
-      await redisCmd('SET', dataMod.LEDGER_KEY, JSON.stringify(latestLedger));
+      await commitLedger(redisCmd, lockKey, locked, latestLedger);
 
       return res.status(200).json({
         ok: true,
@@ -272,7 +298,7 @@ async function handleAatasDet(req, res, {
         fx_sources: fxSources,
       });
     } finally {
-      if (!dryRun) await releaseLock(redisCmd, lockKey);
+      if (!dryRun) await releaseLock(redisCmd, lockKey, locked);
     }
   }
 
@@ -314,17 +340,24 @@ async function handleAatasDet(req, res, {
       });
     }
 
-    const lockKey = `aatas_det:lock:settle:${entry.week}`;
+    if (entry.week > defaultWeek) return res.status(422).json({ ok:false,code:'WEEK_INCOMPLETE' });
+    const lockKey = 'aatas_det:lock:v2';
     const locked = await acquireLock(redisCmd, lockKey, 55);
     if (!locked) {
       return res.status(200).json({ ok: true, op: 'settle', skipped: true, reason: 'lock_busy', week: entry.week });
     }
 
     try {
-      const fxSingle = await dataMod.fetchSingleFxDaily(entry.pair, { fetchImpl, redisCmd });
+      const savedInputs = safeJsonParse(await redisCmd('GET', 'aatas_det:inputs:v2:' + entry.input_hash));
+      if (!savedInputs || engine.computeSignalHash(savedInputs) !== entry.input_hash) {
+        return res.status(409).json({ok:false,code:'INPUT_INTEGRITY'});
+      }
+      const pairs = [...new Set([entry.pair,engine.conversionPair(entry.pair)].filter(Boolean))];
+      const quotes = Object.fromEntries(await Promise.all(pairs.map(async p =>
+        [p,await dataMod.fetchExactHours(p,entry.week,fetchImpl)])));
       const settledRes = engine.computeSettlement({
         entry,
-        fx: { [entry.pair]: fxSingle.bars },
+        quotes,
         settledUtc: currentNow.toISOString().replace(/\.\d{3}Z$/, 'Z'),
       });
       if (!settledRes.ok) {
@@ -353,21 +386,23 @@ async function handleAatasDet(req, res, {
 
       latestLedger.entries[idx] = {
         ...latestLedger.entries[idx],
+        signal_hash: entry.hash,
         status: 'SETTLED',
         settled: settledRes.settled,
       };
-      await redisCmd('SET', dataMod.LEDGER_KEY, JSON.stringify(latestLedger));
+      latestLedger.entries[idx].hash = engine.computeSignalHash(latestLedger.entries[idx]);
+      await commitLedger(redisCmd, lockKey, locked, latestLedger);
 
       return res.status(200).json({
         ok: true,
         op: 'settle',
         skipped: false,
         entry: latestLedger.entries[idx],
-        fx_source: fxSingle.source,
+        fx_source: 'yahoo_h1_utc',
         stats: engine.computePortfolioStats(latestLedger.entries),
       });
     } finally {
-      await releaseLock(redisCmd, lockKey);
+      await releaseLock(redisCmd, lockKey, locked);
     }
   }
 

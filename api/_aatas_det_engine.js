@@ -1,4 +1,4 @@
-// api/_aatas_det_engine.js — Mesin Matematis Murni PLAN AK (E2_20_60_FROZEN_V1)
+// api/_aatas_det_engine.js — Mesin Matematis Murni PLAN AK (E2_20_60_V2)
 // Underscore prefix = modul internal, tidak memakan slot Vercel Serverless Function.
 //
 // ATURAN BEKU (JANGAN DIOPTIMASI):
@@ -13,14 +13,14 @@
 const crypto = require('node:crypto');
 const { YLD_CCYS, PAIRS_5C } = require('./_aatas_det_data');
 
-const ENGINE_ID = 'E2_20_60_FROZEN_V1';
+const ENGINE_ID = 'E2_20_60_V2';
 const ENGINE_MODE = 'PAPER_ONLY';
 const DEFAULT_N_TRIALS = 42;
 const TARGET_FORWARD_N = 100;
 
 // Disinkronkan dengan .cache/aatas-mifx-terms-20261212.json
 // Format: [spread_pip, swap_long_pct_yr, swap_short_pct_yr]
-// CADJPY tidak ada di file MIFX 2026-12-12, memakai fallback identik Python [1.5, -1.0, -1.0].
+// CADJPY tidak ada di file MIFX 2026-12-12, jangan beri biaya buatan.
 const MIFX_TERMS = {
   EURUSD: [0.2, -3.07, 0.07],
   GBPUSD: [0.8, -1.73, -1.27],
@@ -31,7 +31,6 @@ const MIFX_TERMS = {
   EURCAD: [1.1, -0.92, -1.08],
   GBPJPY: [2.4, 1.65, -3.65],
   GBPCAD: [1.3, -0.07, -2.93],
-  CADJPY: [1.5, -1.0, -1.0],
 };
 
 const PAIR_MAP = {};
@@ -80,7 +79,7 @@ function getLastCompletedMondayUtc(now = new Date()) {
     d.setUTCDate(d.getUTCDate() - 5); // Sabtu -> Senin 5 hari lalu
   } else if (dow === 0) {
     d.setUTCDate(d.getUTCDate() - 6); // Minggu -> Senin 6 hari lalu
-  } else if (dow === 5 && now.getUTCHours() >= 20) {
+  } else if (dow === 5 && now.getUTCHours() >= 21) {
     d.setUTCDate(d.getUTCDate() - 4); // Jumat >= 20:00 UTC -> Senin 4 hari lalu
   } else {
     // Pekan berjalan belum selesai -> mundur ke Senin pekan sebelumnya
@@ -232,10 +231,10 @@ function computeSignal({ weekMonday, yields, fx, generatedUtc = new Date().toISO
 
   const scores = {};
   for (const c of YLD_CCYS) {
-    scores[c] = roundN(zr[c] + 0.5 * zc[c] + 0.5 * zm[c], 5);
+    scores[c] = zr[c] + 0.5 * zc[c] + 0.5 * zm[c];
   }
 
-  const ranked = Object.entries(scores).sort((a, b) => (b[1] !== a[1] ? b[1] - a[1] : a[0].localeCompare(b[0])));
+  const ranked = Object.entries(scores).sort((a, b) => (b[1] - a[1]));
   const longCcy = ranked[0][0];
   const shortCcy = ranked[ranked.length - 1][0];
   const [pair, dir] = PAIR_MAP[`${longCcy}|${shortCcy}`];
@@ -277,7 +276,8 @@ function computeSignal({ weekMonday, yields, fx, generatedUtc = new Date().toISO
     y2_chg60: y2ChgRounded,
     fri_close_ref: roundN(friCloseRef, 5),
     atr20_daily: roundN(atr20Daily, 6),
-    atr20_weekly_1R: roundN(atr20Weekly, 6),
+    atr20_weekly_1R: atr20Weekly,
+    terms: MIFX_TERMS[pair] || null,
     status: 'OPEN_PROSPECTIVE',
     settled: null,
   };
@@ -285,48 +285,39 @@ function computeSignal({ weekMonday, yields, fx, generatedUtc = new Date().toISO
   return rec;
 }
 
-// Hitung settlement pekan berjalan: buka Senin -> tutup Jumat, biaya 1x dan stres 2x paralel.
-function computeSettlement({ entry, fx, mifxTerms = MIFX_TERMS, settledUtc = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z') }) {
-  if (!entry || !entry.week || !entry.pair) throw new Error('Entri sinyal tidak valid untuk settlement');
+function conversionPair(pair) {
+  return { USD: null, CAD: 'USDCAD', JPY: 'USDJPY', GBP: 'GBPUSD' }[pair.slice(3)];
+}
+
+// Harga pembukaan H1 tepat Senin 00 UTC dan Jumat 20 UTC. Komisi USD 10 per lot.
+function computeSettlement({ entry, quotes, settledUtc = new Date().toISOString() }) {
   const p = entry.pair;
-  const pairBars = fx && fx[p];
-  if (!pairBars) throw new Error(`Data FX tidak ditemukan untuk ${p}`);
-
-  const friEnd = addDaysIso(entry.week, 4);
-  const wkDays = Object.keys(pairBars)
-    .filter((d) => d >= entry.week && d <= friEnd)
-    .sort();
-  if (wkDays.length < 4) {
-    return {
-      ok: false,
-      reason: `Pekan ${entry.week} belum lengkap (${wkDays.length} hari tersedia)`,
-      available_days: wkDays,
-    };
+  const t = Date.parse(entry.week + 'T00:00:00Z');
+  if (!(Date.parse(settledUtc) >= t + 117 * 3600000)) return { ok:false, reason:'week_incomplete' };
+  if (!entry.terms || !MIFX_TERMS[p]) return { ok:false, reason:'cost_unverified' };
+  const conversion = conversionPair(p);
+  const prices = quotes?.[p];
+  const fx = conversion ? quotes?.[conversion] : [1,1];
+  if (![prices, fx].every(a => Array.isArray(a) && a.length === 2 && a.every(x => Number.isFinite(x) && x>0))) {
+    return { ok:false, reason:'missing_exact_price' };
   }
-
-  const pxIn = pairBars[wkDays[0]][0];
-  const pxOut = pairBars[wkDays[wkDays.length - 1]][3];
-  const sgn = entry.dir;
-  const raw = (pxOut - pxIn) * sgn;
-  const ps = pipSize(p);
-  const term = mifxTerms[p] || [1.5, -1.0, -1.0];
-  const cost = (term[0] + 1.0) * ps; // spread + 1.0 pip selip PP
-  const swap = pxIn * ((sgn > 0 ? term[1] : term[2]) / 100.0) * (4.0 / 365.0);
-  const r1 = entry.atr20_weekly_1R;
-
-  return {
-    ok: true,
-    settled: {
-      settled_utc: settledUtc,
-      entry_day: wkDays[0],
-      exit_day: wkDays[wkDays.length - 1],
-      px_in: roundN(pxIn, 5),
-      px_out: roundN(pxOut, 5),
-      r_gross: roundN(raw / r1, 4),
-      r_net_1x: roundN((raw - cost + swap) / r1, 4),
-      r_net_2x: roundN((raw - 2.0 * cost + swap) / r1, 4),
-    },
-  };
+  const [op,cl] = prices;
+  const [start,end] = fx.map(x => p.endsWith('CAD') || p.endsWith('JPY') ? 1/x : x);
+  const risk = entry.atr20_weekly_1R * start;
+  const [spread,long,short] = entry.terms;
+  if (![spread,long,short,risk].every(Number.isFinite) || spread<0 || risk<=0 || ![1,-1].includes(entry.dir)) {
+    return { ok:false, reason:'invalid_terms' };
+  }
+  const raw = (cl-op)*entry.dir;
+  const cost = (spread+1)*pipSize(p);
+  const swap = op*(entry.dir > 0 ? long : short)*4/36500;
+  const net = mult => ((raw - mult*cost + swap)*end - 0.0001)/risk;
+  return { ok:true, settled:{
+    settled_utc:settledUtc, entry_day:entry.week, exit_day:addDaysIso(entry.week,4),
+    entry_utc:new Date(t).toISOString(), exit_utc:new Date(t+116*3600000).toISOString(),
+    px_in:op, px_out:cl, conversion:fx, commission_usd_lot:10,
+    r_gross:raw*end/risk, r_net_1x:net(1), r_net_2x:net(2),
+  }};
 }
 
 // Fungsi error (Abramowitz & Stegun 7.1.26, akurasi < 1.5e-7) untuk normCdf.
@@ -518,9 +509,9 @@ function computePortfolioStats(ledgerEntries = [], engine1Entries = [], nTrials 
   }
 
   const totalSettled = e2Settled.length + e1Settled.length;
-  const gatePassed = totalSettled >= TARGET_FORWARD_N &&
-    comb2x.ci95_low != null && comb2x.ci95_low > 0 &&
-    comb2x.dsr != null && comb2x.dsr >= 0.95;
+  const gatePassed = e2Settled.length >= TARGET_FORWARD_N &&
+    m2Cost2x.ci95_low != null && m2Cost2x.ci95_low > 0 &&
+    m2Cost2x.dsr != null && m2Cost2x.dsr >= 0.95;
 
   return {
     target_n: TARGET_FORWARD_N,
@@ -529,7 +520,7 @@ function computePortfolioStats(ledgerEntries = [], engine1Entries = [], nTrials 
     settled_count: e2Settled.length,
     engine1_settled_count: e1Settled.length,
     combined_settled_count: totalSettled,
-    progress_pct: roundN(Math.min(100, (totalSettled / TARGET_FORWARD_N) * 100), 1),
+    progress_pct: roundN(Math.min(100, (e2Settled.length / TARGET_FORWARD_N) * 100), 1),
     gate_passed: gatePassed,
     engine2_1x: m2Cost1x,
     engine2_2x: m2Cost2x,
@@ -569,7 +560,7 @@ module.exports = {
   computeSignalHash,
   verifySignalHash,
   computeSignal,
-  computeSettlement,
+  computeSettlement, conversionPair,
   normCdf,
   normPpf,
   computeDsrMinTrl,

@@ -424,7 +424,7 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
         <h2>AATAS Deterministik — Uji Maju Dua Mesin</h2>
         <button id="btnRefreshDet" type="button">Muat Ulang</button>
       </div>
-      <details class="section-note"><summary>Penjelasan dan batas bukti</summary><p class="hint">Panel terpisah dan hanya-baca untuk Mesin 2 (E2_20_60_FROZEN_V1: Reversal FX 20d/60d + Carry Yield 2Y + Momentum Yield 2Y 60d) dalam mode PAPER_ONLY (nol biaya AI, nol uang riil, terisolasi dari setup_log_auto:v1). Gerbang pembuktian ke broker terkunci sampai minimal 100 transaksi maju tertutup, CI95 lebih besar dari 0 pada biaya 2x, dan DSR minimal 0,95.</p></details>
+      <details class="section-note"><summary>Penjelasan dan batas bukti</summary><p class="hint">Panel terpisah dan hanya-baca untuk Mesin 2 (E2_20_60_V2, Reversal FX 20d/60d + Carry Yield 2Y + Momentum Yield 2Y 60d) dalam mode PAPER_ONLY (nol biaya AI, nol uang riil, terisolasi dari setup_log_auto:v1). V1 diarsipkan terpisah. Harga simulasi memakai pembukaan per jam Senin 00.00 dan Jumat 20.00 UTC. Evaluasi Mesin 2 memerlukan 100 hasil simulasi, batas bawah CI95 positif pada biaya 2x dan DSR minimal 0,95 dengan asumsi 42 percobaan. Kelulusan hanya untuk tinjauan manual.</p></details>
       <div id="aatasDetSummary" class="grid"><div class="empty">Belum dimuat — klik Muat Ulang.</div></div>
       <div id="aatasDetActive" style="margin-top:12px;"></div>
       <div id="aatasDetYields" style="margin-top:12px;"></div>
@@ -1609,7 +1609,7 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
     const gateLabel = st.gate_passed ? 'LULUS (Siap Review)' : 'TERKUNCI (PAPER_ONLY)';
     sumEl.innerHTML = [
       statBlock('Mode & Status', `${json.mode || 'PAPER_ONLY'} / ${json.enabled ? 'Aktif' : 'Nonaktif'}`, json.enabled ? 'green' : ''),
-      statBlock('Progres Uji Maju', `${st.combined_settled_count || 0} / ${st.target_n || 100} (${st.progress_pct || 0}%)`),
+      statBlock('Progres Uji Maju', `${st.settled_count || 0} / ${st.target_n || 100} (${st.progress_pct || 0}%)`),
       statBlock('Net R (1x / 2x)', `${fmtR(m1.net_r)} / ${fmtR(m2.net_r)}`, (m2.net_r || 0) > 0 ? 'green' : (m2.net_r || 0) < 0 ? 'red' : ''),
       statBlock('MaxDD (1x / 2x)', `${fmtNum(m1.max_dd, 2)}R / ${fmtNum(m2.max_dd, 2)}R`),
       statBlock('Sharpe / DSR (2x)', `${fmtNum(m2.sr_ann, 2)} / ${fmtNum(m2.dsr, 3)}`),
