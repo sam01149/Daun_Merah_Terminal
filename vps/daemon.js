@@ -1990,6 +1990,13 @@ function formatAatasDetSignalTelegram(payload) {
   const nDone = payload.stats ? `${payload.stats.combined_settled_count}/${payload.stats.target_n}` : '-';
   const pipMul = String(s.pair || '').endsWith('JPY') ? 100 : 10000;
   const pipNote = Number.isFinite(Number(s.atr20_weekly_1R)) ? ` (~${Math.round(Number(s.atr20_weekly_1R) * pipMul)} pip)` : '';
+  const fmtPct = (v) => `${v >= 0 ? '+' : ''}${Number(v).toFixed(2)}%`;
+  const hasYieldLvl = s.y2_lvl && Number.isFinite(Number(s.y2_lvl[s.long_ccy])) && Number.isFinite(Number(s.y2_lvl[s.short_ccy]));
+  const hasYieldChg = s.y2_chg60 && Number.isFinite(Number(s.y2_chg60[s.long_ccy])) && Number.isFinite(Number(s.y2_chg60[s.short_ccy]));
+  const yieldParts = [];
+  if (hasYieldLvl) yieldParts.push(`Selisih Bunga 2Y ${fmtPct(Number(s.y2_lvl[s.long_ccy]) - Number(s.y2_lvl[s.short_ccy]))}`);
+  if (hasYieldChg) yieldParts.push(`Momentum 60 hari ${fmtPct(Number(s.y2_chg60[s.long_ccy]) - Number(s.y2_chg60[s.short_ccy]))}`);
+  const yieldLine = yieldParts.length ? `Dukungan Obligasi: ${yieldParts.join(' | ')}` : null;
   return [
     `*Sinyal Mingguan AATAS V2 — Pekan ${escTgMd(s.week)}*${tag}`,
     '',
@@ -1999,6 +2006,7 @@ function formatAatasDetSignalTelegram(payload) {
     '',
     `Acuan Harga Jumat: ${s.fri_close_ref}`,
     `Jarak Risiko 1R (gerak normal 1 minggu): ${s.atr20_weekly_1R}${pipNote}`,
+    ...(yieldLine ? [yieldLine] : []),
     `Peringkat Skor (terkuat ke terlemah): ${scoreStr}`,
     '',
     `Progres Uji Maju: ${nDone} transaksi selesai | Kode segel: \`${String(s.hash || '').slice(0, 12)}\``,

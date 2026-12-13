@@ -451,12 +451,15 @@ test('vps/daemon.js: formatter Telegram signal/settle/DATA_STALE dan runAatasDet
     signal: {
       week: '2026-12-14', action: 'BUY', pair: 'GBPCAD',
       long_ccy: 'GBP', short_ccy: 'CAD', fri_close_ref: 1.85932, atr20_weekly_1R: 0.021231,
+      y2_lvl: { GBP: 4.7736, CAD: 3.19 }, y2_chg60: { GBP: -0.03, CAD: -0.1769 },
       scores: { GBP: 1.2108, CAD: -1.0186 }, hash: 'de4da1eae0861c67',
     },
     stats: { combined_settled_count: 1, target_n: 100 },
   });
   assert.ok(okSigMsg.includes('BUY GBPCAD'));
   assert.ok(okSigMsg.includes('1/100'));
+  assert.ok(okSigMsg.includes('Selisih Bunga 2Y +1.58%'));
+  assert.ok(okSigMsg.includes('Momentum 60 hari +0.15%'));
 
   const okSettleMsg = daemon.formatAatasDetSettleTelegram({
     ok: true,
