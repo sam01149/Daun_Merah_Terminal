@@ -1965,43 +1965,56 @@ function escTgMd(v) {
 
 function formatAatasDetSignalTelegram(payload) {
   if (!payload || typeof payload !== 'object') {
-    return '*AATAS Deterministik — Sinyal Gagal*\nRespons server kosong atau tidak valid.';
+    return '*Sinyal Mingguan AATAS V2 — Gagal*\nRespons server kosong atau tidak valid.';
   }
   if (payload.code === 'DATA_STALE') {
     const issues = Array.isArray(payload.freshness?.issues) ? payload.freshness.issues.join(', ') : 'tidak diketahui';
-    return `*AATAS Deterministik — PERINGATAN DATA BASI*\nPekan: ${escTgMd(payload.week || '-')}\nCutoff Jumat: ${escTgMd(payload.cutoff_friday || '-')}\nStatus: \`DATA_STALE\` (sinyal ditolak)\nDetail: ${escTgMd(issues)}`;
+    return `*Sinyal Mingguan AATAS V2 — Data Belum Segar*\nPekan: ${escTgMd(payload.week || '-')}\nBatas data Jumat: ${escTgMd(payload.cutoff_friday || '-')}\nStatus: \`DATA_STALE\` (tidak ada transaksi minggu ini agar tidak memakai data basi)\nDetail: ${escTgMd(issues)}`;
   }
   if (!payload.ok) {
-    return `*AATAS Deterministik — Sinyal Gagal*\nDetail: ${escTgMd(payload.error || 'error tidak diketahui')}`;
+    return `*Sinyal Mingguan AATAS V2 — Gagal*\nDetail: ${escTgMd(payload.error || 'error tidak diketahui')}`;
   }
   const s = payload.signal;
   if (!s && payload.reason === 'weak_signal_spread') {
-    return `*AATAS Deterministik — Sinyal Pekan ${escTgMd(payload.week || '-')}*\nNo Trade: selisih skor ${payload.score_spread ?? '-'} < ambang ${payload.min_score_spread ?? 2.0} (kandidat ${escTgMd(payload.action || '')} ${escTgMd(payload.pair || '-')}).`;
+    return [
+      `*Sinyal Mingguan AATAS V2 — Pekan ${escTgMd(payload.week || '-')}*`,
+      'Status: *No Trade (Libur Pekan Ini)*',
+      `Alasan: Sinyal terlalu lemah — selisih skor ${payload.score_spread ?? '-'} di bawah batas minimal ${payload.min_score_spread ?? 2.0} (kandidat ${escTgMd(payload.action || '')} ${escTgMd(payload.pair || '-')} dilewati agar tidak memaksa entry).`,
+    ].join('\n');
   }
-  if (!s) return `*AATAS Deterministik — Sinyal*\nDilewati (${escTgMd(payload.reason || 'tanpa sinyal')}).`;
+  if (!s) return `*Sinyal Mingguan AATAS V2*\nDilewati (${escTgMd(payload.reason || 'tanpa sinyal')}).`;
   const scoreStr = s.scores
-    ? Object.entries(s.scores).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}:${v >= 0 ? '+' : ''}${Number(v).toFixed(2)}`).join(' | ')
+    ? Object.entries(s.scores).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v >= 0 ? '+' : ''}${Number(v).toFixed(2)}`).join(' | ')
     : '-';
-  const tag = payload.skipped ? ' (sudah beku sebelumnya)' : '';
+  const tag = payload.skipped ? ' (catatan sudah tersimpan)' : '';
   const nDone = payload.stats ? `${payload.stats.combined_settled_count}/${payload.stats.target_n}` : '-';
+  const pipMul = String(s.pair || '').endsWith('JPY') ? 100 : 10000;
+  const pipNote = Number.isFinite(Number(s.atr20_weekly_1R)) ? ` (~${Math.round(Number(s.atr20_weekly_1R) * pipMul)} pip)` : '';
   return [
-    `*AATAS Deterministik — Sinyal Pekan ${escTgMd(s.week)}*${tag}`,
-    `Arah: *${escTgMd(s.action)} ${escTgMd(s.pair)}* (Long ${escTgMd(s.long_ccy)} / Short ${escTgMd(s.short_ccy)})`,
-    `Mode: \`PAPER_ONLY\` | Ref Jumat: ${s.fri_close_ref} | 1R wATR: ${s.atr20_weekly_1R}`,
-    `Skor: ${scoreStr}`,
-    `Progres: ${nDone} | Hash: \`${String(s.hash || '').slice(0, 12)}\``,
+    `*Sinyal Mingguan AATAS V2 — Pekan ${escTgMd(s.week)}*${tag}`,
+    'Status: *Simulasi / Tanpa Uang Asli*',
+    '',
+    `Aksi: *${escTgMd(s.action)} ${escTgMd(s.pair)}* (Beli ${escTgMd(s.long_ccy)}, Jual ${escTgMd(s.short_ccy)})`,
+    'Jadwal Masuk: Senin pukul 07.00 WIB di harga pasar',
+    'Jadwal Tutup: Sabtu pukul 03.00 WIB di harga pasar (tanpa SL/TP tetap)',
+    '',
+    `Acuan Harga Jumat: ${s.fri_close_ref}`,
+    `Jarak Risiko 1R (gerak normal 1 minggu): ${s.atr20_weekly_1R}${pipNote}`,
+    `Peringkat Skor (terkuat ke terlemah): ${scoreStr}`,
+    '',
+    `Progres Uji Maju: ${nDone} transaksi selesai | Kode segel: \`${String(s.hash || '').slice(0, 12)}\``,
   ].join('\n');
 }
 
 function formatAatasDetSettleTelegram(payload) {
   if (!payload || typeof payload !== 'object') {
-    return '*AATAS Deterministik — Settle Gagal*\nRespons server kosong atau tidak valid.';
+    return '*Hasil Mingguan AATAS V2 — Gagal*\nRespons server kosong atau tidak valid.';
   }
   if (!payload.ok) {
-    return `*AATAS Deterministik — Settle Tertunda/Gagal*\nPekan: ${escTgMd(payload.week || '-')}\nAlasan: ${escTgMd(payload.reason || payload.error || 'tidak diketahui')}`;
+    return `*Hasil Mingguan AATAS V2 — Tertunda/Gagal*\nPekan: ${escTgMd(payload.week || '-')}\nAlasan: ${escTgMd(payload.reason || payload.error || 'tidak diketahui')}`;
   }
   if (payload.skipped) {
-    return `*AATAS Deterministik — Settle Dilewati*\nPekan: ${escTgMd(payload.week || payload.entry?.week || '-')}\nAlasan: ${escTgMd(payload.reason || 'sudah diproses')}`;
+    return `*Hasil Mingguan AATAS V2 — Dilewati*\nPekan: ${escTgMd(payload.week || payload.entry?.week || '-')}\nAlasan: ${escTgMd(payload.reason || 'sudah diproses sebelumnya')}`;
   }
   const e = payload.entry || {};
   const st = e.settled || {};
@@ -2010,11 +2023,13 @@ function formatAatasDetSettleTelegram(payload) {
   const m2_2x = stats.engine2_2x || {};
   const fmtR = (v) => (v == null ? '-' : `${Number(v) >= 0 ? '+' : ''}${Number(v).toFixed(3)}R`);
   return [
-    `*AATAS Deterministik — Hasil Pekan ${escTgMd(e.week || '-')}*`,
-    `Posisi: *${escTgMd(e.action || '-')} ${escTgMd(e.pair || '-')}* (${escTgMd(st.entry_day || '-')} -> ${escTgMd(st.exit_day || '-')})`,
-    `Harga: ${st.px_in ?? '-'} -> ${st.px_out ?? '-'}`,
-    `Hasil: 1x *${fmtR(st.r_net_1x)}* | 2x *${fmtR(st.r_net_2x)}* (Gross ${fmtR(st.r_gross)})`,
-    `Kumulatif E2: 1x ${fmtR(m2_1x.net_r)} | 2x ${fmtR(m2_2x.net_r)} | MaxDD 2x: ${m2_2x.max_dd ?? 0}R`,
+    `*Hasil Mingguan AATAS V2 — Pekan ${escTgMd(e.week || '-')}*`,
+    'Status: *Simulasi / Tanpa Uang Asli*',
+    '',
+    `Posisi: *${escTgMd(e.action || '-')} ${escTgMd(e.pair || '-')}* (${escTgMd(st.entry_day || '-')} s.d. ${escTgMd(st.exit_day || '-')})`,
+    `Harga Masuk -> Tutup: ${st.px_in ?? '-'} -> ${st.px_out ?? '-'}`,
+    `Hasil Pekan Ini: *${fmtR(st.r_net_1x)}* (biaya normal) | *${fmtR(st.r_net_2x)}* (uji biaya 2x) | kotor ${fmtR(st.r_gross)}`,
+    `Total Kumulatif: ${fmtR(m2_1x.net_r)} (normal) | ${fmtR(m2_2x.net_r)} (biaya 2x) | Penurunan maks: ${m2_2x.max_dd ?? 0}R`,
     `Progres Uji Maju: *${stats.combined_settled_count ?? 0}/${stats.target_n ?? 100}* (${stats.progress_pct ?? 0}%)`,
   ].join('\n');
 }
