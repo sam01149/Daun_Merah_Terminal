@@ -1992,7 +1992,6 @@ function formatAatasDetSignalTelegram(payload) {
   const pipNote = Number.isFinite(Number(s.atr20_weekly_1R)) ? ` (~${Math.round(Number(s.atr20_weekly_1R) * pipMul)} pip)` : '';
   return [
     `*Sinyal Mingguan AATAS V2 — Pekan ${escTgMd(s.week)}*${tag}`,
-    'Status: *Simulasi / Tanpa Uang Asli*',
     '',
     `Aksi: *${escTgMd(s.action)} ${escTgMd(s.pair)}* (Beli ${escTgMd(s.long_ccy)}, Jual ${escTgMd(s.short_ccy)})`,
     'Jadwal Masuk: Senin pukul 07.00 WIB di harga pasar',
@@ -2024,7 +2023,6 @@ function formatAatasDetSettleTelegram(payload) {
   const fmtR = (v) => (v == null ? '-' : `${Number(v) >= 0 ? '+' : ''}${Number(v).toFixed(3)}R`);
   return [
     `*Hasil Mingguan AATAS V2 — Pekan ${escTgMd(e.week || '-')}*`,
-    'Status: *Simulasi / Tanpa Uang Asli*',
     '',
     `Posisi: *${escTgMd(e.action || '-')} ${escTgMd(e.pair || '-')}* (${escTgMd(st.entry_day || '-')} s.d. ${escTgMd(st.exit_day || '-')})`,
     `Harga Masuk -> Tutup: ${st.px_in ?? '-'} -> ${st.px_out ?? '-'}`,
