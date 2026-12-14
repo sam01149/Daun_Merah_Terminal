@@ -376,7 +376,7 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
       <img src="icon.svg" alt="" width="40" height="40">
       <div><div class="eyebrow">Daun Merah / AATAS</div>
       <h1>Auto Entry Trader</h1>
-      <div class="sub">Uji maju deterministik: Mesin 1 (E2 V2) &amp; Mesin 2 (PLAN AJ)</div></div>
+      <div class="sub">Uji maju deterministik: Kain (E2 V2) &amp; Habel (AJ)</div></div>
     </div>
     <div class="secret-status">
       <button class="themebtn" id="btnThemeToggle" title="Ganti tema terang/gelap">
@@ -405,8 +405,8 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
     <p class="card" id="dashboardMode" role="status" hidden></p>
     <div class="quicknav">
       <a href="#card-aatas-det">Ringkasan Dua Mesin</a>
-      <a href="#aatasDetSummary">Mesin 1 [E2 V2]</a>
-      <a href="#aatasAjSummary">Mesin 2 [PLAN AJ]</a>
+      <a href="#aatasDetSummary">Kain (E2 V2)</a>
+      <a href="#aatasAjSummary">Habel (AJ)</a>
     </div>
 
     <div class="card" id="card-aatas-det">
@@ -414,14 +414,14 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
         <h2>AATAS Deterministik — Uji Maju Dua Mesin</h2>
         <button id="btnRefreshDet" type="button">Muat Ulang</button>
       </div>
-      <details class="section-note"><summary>Penjelasan dan batas bukti</summary><p class="hint">Panel terpisah dalam mode PAPER_ONLY (nol biaya AI, nol uang riil, terisolasi dari setup_log_auto:v1). Mesin 1 (E2_20_60_V2, aktif): Reversal FX 20d/60d + Carry Yield 2Y + Momentum Yield 2Y 60d dengan selisih skor minimal 2,0, simulasi Senin 00.00 UTC - Jumat 20.00 UTC, evaluasi gerbang broker 100 hasil (CI95 biaya 2x positif dan DSR minimal 0,95). Mesin 2 (PLAN_AJ_QUIET_V1, selektif): screening makro 7-mode saat pekan tenang Forex Factory + tren H4 + Wilder ATR14 + jaga berita +-60 menit, SL 1 ATR / TP 1,5 ATR / batas tutup 15:55 NY hari kerja berikutnya. Keduanya berjalan paralel dan independen.</p></details>
+      <details class="section-note"><summary>Penjelasan dan batas bukti</summary><p class="hint">Panel terpisah dalam mode PAPER_ONLY (nol biaya AI, nol uang riil, terisolasi dari setup_log_auto:v1). Kain (E2_20_60_V2, aktif): Reversal FX 20d/60d + Carry Yield 2Y + Momentum Yield 2Y 60d dengan selisih skor minimal 2,0, simulasi Senin 00.00 UTC - Jumat 20.00 UTC, evaluasi gerbang broker 100 hasil (CI95 biaya 2x positif dan DSR minimal 0,95). Habel (PLAN_AJ_QUIET_V1, selektif): screening makro 7-mode saat pekan tenang Forex Factory + tren H4 + Wilder ATR14 + jaga berita +-60 menit, SL 1 ATR / TP 1,5 ATR / batas tutup 15:55 NY hari kerja berikutnya. Keduanya berjalan paralel dan independen.</p></details>
       <div id="aatasDualOverview" class="grid" style="margin-bottom:12px;"></div>
-      <h3 class="subhead" style="margin-top:4px;">Mesin 1 — E2 V2 (Aktif)</h3>
+      <h3 class="subhead" style="margin-top:4px;">Mesin 1 — Kain (E2 V2) (Aktif)</h3>
       <div id="aatasDetSummary" class="grid"><div class="empty">Belum dimuat — klik Muat Ulang.</div></div>
       <div id="aatasDetActive" style="margin-top:12px;"></div>
       <div id="aatasDetYields" style="margin-top:12px;"></div>
       <div id="aatasDetHistory" style="margin-top:12px;"></div>
-      <h3 class="subhead" style="margin-top:18px;border-top:1px solid var(--border);padding-top:14px;">Mesin 2 — PLAN AJ (Selektif / Pekan Tenang)</h3>
+      <h3 class="subhead" style="margin-top:18px;border-top:1px solid var(--border);padding-top:14px;">Mesin 2 — Habel (AJ) (Selektif / Pekan Tenang)</h3>
       <div id="aatasAjSummary" class="grid"><div class="empty">Belum dimuat — klik Muat Ulang.</div></div>
       <div id="aatasAjActive" style="margin-top:12px;"></div>
       <div id="aatasAjScreen" style="margin-top:12px;"></div>
@@ -1578,10 +1578,10 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
     const ajR = ajSt ? ajSt.net_r_2x : null;
     const ajAct = ajJson && Array.isArray(ajJson.active_signals) ? ajJson.active_signals.length : 0;
     ovEl.innerHTML = [
-      statBlock('Mesin 1 [E2 V2]', detJson?.ok ? `${detJson.enabled ? 'Aktif' : 'Nonaktif'} · ${detSt?.settled_count || 0}/${detSt?.target_n || 100}` : 'Gagal muat', detJson?.ok && detJson.enabled ? 'green' : ''),
-      statBlock('E2 V2 Net 2x / Aktif', `${fmtR(detR)} / ${detAct} sinyal`, (detR || 0) > 0 ? 'green' : (detR || 0) < 0 ? 'red' : ''),
-      statBlock('Mesin 2 [PLAN AJ]', ajJson?.ok ? `${ajJson.enabled ? 'Aktif' : 'Nonaktif'} · ${ajSt?.settled_count || 0} selesai` : 'Gagal muat', ajJson?.ok && ajJson.enabled ? 'green' : ''),
-      statBlock('PLAN AJ Net 2x / Aktif', `${fmtR(ajR)} / ${ajAct} sinyal`, (ajR || 0) > 0 ? 'green' : (ajR || 0) < 0 ? 'red' : ''),
+      statBlock('Kain (E2 V2)', detJson?.ok ? `${detJson.enabled ? 'Aktif' : 'Nonaktif'} · ${detSt?.settled_count || 0}/${detSt?.target_n || 100}` : 'Gagal muat', detJson?.ok && detJson.enabled ? 'green' : ''),
+      statBlock('Kain (E2 V2) Net 2x / Aktif', `${fmtR(detR)} / ${detAct} sinyal`, (detR || 0) > 0 ? 'green' : (detR || 0) < 0 ? 'red' : ''),
+      statBlock('Habel (AJ)', ajJson?.ok ? `${ajJson.enabled ? 'Aktif' : 'Nonaktif'} · ${ajSt?.settled_count || 0} selesai` : 'Gagal muat', ajJson?.ok && ajJson.enabled ? 'green' : ''),
+      statBlock('Habel (AJ) Net 2x / Aktif', `${fmtR(ajR)} / ${ajAct} sinyal`, (ajR || 0) > 0 ? 'green' : (ajR || 0) < 0 ? 'red' : ''),
     ].join('');
   }
 
@@ -1594,7 +1594,7 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
     if (errMsg || status !== 200 || !json || !json.ok) {
       const msg = status === 401
         ? 'Kunci akses administrator tidak valid.'
-        : `Gagal memuat status PLAN AJ (${errMsg || (json && json.error) || 'HTTP ' + status}).`;
+        : `Gagal memuat status Habel (AJ) (${errMsg || (json && json.error) || 'HTTP ' + status}).`;
       sumEl.innerHTML = `<div class="empty">${esc(msg)}</div>`;
       actEl.innerHTML = '';
       scrEl.innerHTML = '';
@@ -1623,9 +1623,9 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
 
     const active = Array.isArray(json.active_signals) ? json.active_signals : [];
     if (!active.length) {
-      actEl.innerHTML = '<div class="empty">Belum ada sinyal aktif PLAN AJ pekan ini.</div>';
+      actEl.innerHTML = '<div class="empty">Belum ada sinyal aktif Habel (AJ) pekan ini.</div>';
     } else {
-      actEl.innerHTML = '<h3 class="subhead">Sinyal Aktif PLAN AJ</h3>' + active.map((s) => {
+      actEl.innerHTML = '<h3 class="subhead">Sinyal Aktif Habel (AJ)</h3>' + active.map((s) => {
         return `<div class="grid" style="margin-bottom:8px;">
           ${statBlock('Pekan / Hari Entry', `${s.week} (${s.entry_day || '-'})`)}
           ${statBlock('Arah & Pair', `${s.action} ${s.pair}`, s.dir > 0 ? 'green' : 'red')}
@@ -1655,7 +1655,7 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
 
     const entries = Array.isArray(json.entries) ? json.entries : [];
     if (!entries.length) {
-      histEl.innerHTML = '<div class="empty">Ledger PLAN AJ masih kosong.</div>';
+      histEl.innerHTML = '<div class="empty">Ledger Habel (AJ) masih kosong.</div>';
     } else {
       const rows = entries.map((e) => {
         const s = e.settled || null;
@@ -1673,7 +1673,7 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
           <td>${esc(e.status || '-')}</td>
         </tr>`;
       }).join('');
-      histEl.innerHTML = `<h3 class="subhead">Riwayat Transaksi PLAN AJ (${entries.length})</h3>
+      histEl.innerHTML = `<h3 class="subhead">Riwayat Transaksi Habel (AJ) (${entries.length})</h3>
         <div style="overflow-x:auto"><table><thead><tr><th>Pekan</th><th>Posisi</th><th>Mode</th><th>Acuan</th><th>SL / TP</th><th>Masuk -&gt; Keluar</th><th>Gross</th><th>Net 1x</th><th>Net 2x</th><th>Alasan</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div>`;
     }
   }

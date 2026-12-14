@@ -136,7 +136,7 @@ test('parseFfCalendarXml: ekstrak event High-Impact & waktu UTC', () => {
   assert.equal(new Date(evs[0].time_ms).toISOString(), '2026-12-16T13:30:00.000Z');
 });
 
-test('handleAatasAj: auth 401, status, seed_macro, dan formatter Telegram [PLAN AJ]', async () => {
+test('handleAatasAj: auth 401, status, seed_macro, dan formatter Telegram [Habel (AJ)]', async () => {
   const redisCmd = makeMemoryRedis();
   const r401 = mockRes();
   await ajHandler.handleAatasAj({ method: 'GET', query: { op: 'status' } }, r401, { isCron: false, redisCmd });
@@ -148,7 +148,7 @@ test('handleAatasAj: auth 401, status, seed_macro, dan formatter Telegram [PLAN 
   assert.equal(rStat.body.engine, 'PLAN_AJ_QUIET_V1');
   assert.equal(rStat.body.macro_history.seeded, false);
 
-  // Format Telegram [PLAN AJ]
+  // Format Telegram [Habel (AJ)]
   if (typeof daemon.formatAatasAjTelegram === 'function') {
     const msg = daemon.formatAatasAjTelegram('check', {
       ok: true,
@@ -159,7 +159,7 @@ test('handleAatasAj: auth 401, status, seed_macro, dan formatter Telegram [PLAN 
         hash: 'abcdef1234567890',
       },
     });
-    assert.ok(msg.includes('[PLAN AJ]'));
+    assert.ok(msg.includes('[Habel (AJ)]'));
     assert.ok(msg.includes('BUY EURUSD'));
     assert.ok(msg.includes('Stop-Loss'));
     assert.ok(msg.includes('Take-Profit'));
@@ -182,5 +182,7 @@ test('isolasi UI PLAN AJ: panel dua mesin ada di dev-auto-entry.html, nol di ind
   assert.ok(devHtml.includes('id="aatasAjSummary"'));
   assert.ok(devHtml.includes('id="legacyAatasCards" hidden'));
   assert.ok(devHtml.includes('/api/admin?action=aatas_aj&op=status'));
+  assert.ok(devHtml.includes('Kain (E2 V2)'));
+  assert.ok(devHtml.includes('Habel (AJ)'));
   assert.equal(pubHtml.includes('aatas_aj'), false);
 });

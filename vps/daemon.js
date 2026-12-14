@@ -1954,7 +1954,7 @@ function startScheduler() {
     cron.schedule('15 22 * * 0', () => runAatasAjCycle('screen').catch(e => console.warn('daemon: aatas_aj screen gagal:', e.message)), { timezone: 'UTC' });
     cron.schedule('5 12,13 * * 1,2', () => runAatasAjCycle('check').catch(e => console.warn('daemon: aatas_aj check gagal:', e.message)), { timezone: 'UTC' });
     cron.schedule('5 21 * * 2,3,4', () => runAatasAjCycle('settle').catch(e => console.warn('daemon: aatas_aj settle gagal:', e.message)), { timezone: 'UTC' });
-    console.log('daemon: AATAS Deterministik aktif — Mesin 1 [E2 V2] (Senin 05:00 WIB & Sabtu 07:00 WIB) + Mesin 2 [PLAN AJ] (screen Senin 05:15 WIB, cek 08:05 NY, settle 04:05 WIB)');
+    console.log('daemon: AATAS Deterministik aktif — Kain (E2 V2) (Senin 05:00 WIB & Sabtu 07:00 WIB) + Habel (AJ) (screen Senin 05:15 WIB, cek 08:05 NY, settle 04:05 WIB)');
   } else {
     console.log('daemon: PLAN AK AATAS Deterministik nonaktif (set AATAS_DET_ENABLED=1 untuk mengaktifkan)');
   }
@@ -1970,24 +1970,24 @@ function escTgMd(v) {
 
 function formatAatasDetSignalTelegram(payload) {
   if (!payload || typeof payload !== 'object') {
-    return '*Sinyal Mingguan AATAS V2 — Gagal*\nRespons server kosong atau tidak valid.';
+    return '*[Kain (E2 V2)] Sinyal Mingguan — Gagal*\nRespons server kosong atau tidak valid.';
   }
   if (payload.code === 'DATA_STALE') {
     const issues = Array.isArray(payload.freshness?.issues) ? payload.freshness.issues.join(', ') : 'tidak diketahui';
-    return `*Sinyal Mingguan AATAS V2 — Data Belum Segar*\nPekan: ${escTgMd(payload.week || '-')}\nBatas data Jumat: ${escTgMd(payload.cutoff_friday || '-')}\nStatus: \`DATA_STALE\` (tidak ada transaksi minggu ini agar tidak memakai data basi)\nDetail: ${escTgMd(issues)}`;
+    return `*[Kain (E2 V2)] Sinyal Mingguan — Data Belum Segar*\nPekan: ${escTgMd(payload.week || '-')}\nBatas data Jumat: ${escTgMd(payload.cutoff_friday || '-')}\nStatus: \`DATA_STALE\` (tidak ada transaksi minggu ini agar tidak memakai data basi)\nDetail: ${escTgMd(issues)}`;
   }
   if (!payload.ok) {
-    return `*Sinyal Mingguan AATAS V2 — Gagal*\nDetail: ${escTgMd(payload.error || 'error tidak diketahui')}`;
+    return `*[Kain (E2 V2)] Sinyal Mingguan — Gagal*\nDetail: ${escTgMd(payload.error || 'error tidak diketahui')}`;
   }
   const s = payload.signal;
   if (!s && payload.reason === 'weak_signal_spread') {
     return [
-      `*Sinyal Mingguan AATAS V2 — Pekan ${escTgMd(payload.week || '-')}*`,
+      `*[Kain (E2 V2)] Sinyal Mingguan — Pekan ${escTgMd(payload.week || '-')}*`,
       'Status: *No Trade (Libur Pekan Ini)*',
       `Alasan: Sinyal terlalu lemah — selisih skor ${payload.score_spread ?? '-'} di bawah batas minimal ${payload.min_score_spread ?? 2.0} (kandidat ${escTgMd(payload.action || '')} ${escTgMd(payload.pair || '-')} dilewati agar tidak memaksa entry).`,
     ].join('\n');
   }
-  if (!s) return `*Sinyal Mingguan AATAS V2*\nDilewati (${escTgMd(payload.reason || 'tanpa sinyal')}).`;
+  if (!s) return `*[Kain (E2 V2)] Sinyal Mingguan*\nDilewati (${escTgMd(payload.reason || 'tanpa sinyal')}).`;
   const scoreStr = s.scores
     ? Object.entries(s.scores).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v >= 0 ? '+' : ''}${Number(v).toFixed(2)}`).join(' | ')
     : '-';
@@ -2003,7 +2003,7 @@ function formatAatasDetSignalTelegram(payload) {
   if (hasYieldChg) yieldParts.push(`Momentum 60 hari ${fmtPct(Number(s.y2_chg60[s.long_ccy]) - Number(s.y2_chg60[s.short_ccy]))}`);
   const yieldLine = yieldParts.length ? `Dukungan Obligasi: ${yieldParts.join(' | ')}` : null;
   return [
-    `*[E2 V2] Sinyal Mingguan — Pekan ${escTgMd(s.week)}*${tag}`,
+    `*[Kain (E2 V2)] Sinyal Mingguan — Pekan ${escTgMd(s.week)}*${tag}`,
     '',
     `Aksi: *${escTgMd(s.action)} ${escTgMd(s.pair)}* (Beli ${escTgMd(s.long_ccy)}, Jual ${escTgMd(s.short_ccy)})`,
     'Jadwal Masuk: Senin pukul 07.00 WIB di harga pasar',
@@ -2020,13 +2020,13 @@ function formatAatasDetSignalTelegram(payload) {
 
 function formatAatasDetSettleTelegram(payload) {
   if (!payload || typeof payload !== 'object') {
-    return '*Hasil Mingguan AATAS V2 — Gagal*\nRespons server kosong atau tidak valid.';
+    return '*[Kain (E2 V2)] Hasil Mingguan — Gagal*\nRespons server kosong atau tidak valid.';
   }
   if (!payload.ok) {
-    return `*Hasil Mingguan AATAS V2 — Tertunda/Gagal*\nPekan: ${escTgMd(payload.week || '-')}\nAlasan: ${escTgMd(payload.reason || payload.error || 'tidak diketahui')}`;
+    return `*[Kain (E2 V2)] Hasil Mingguan — Tertunda/Gagal*\nPekan: ${escTgMd(payload.week || '-')}\nAlasan: ${escTgMd(payload.reason || payload.error || 'tidak diketahui')}`;
   }
   if (payload.skipped) {
-    return `*Hasil Mingguan AATAS V2 — Dilewati*\nPekan: ${escTgMd(payload.week || payload.entry?.week || '-')}\nAlasan: ${escTgMd(payload.reason || 'sudah diproses sebelumnya')}`;
+    return `*[Kain (E2 V2)] Hasil Mingguan — Dilewati*\nPekan: ${escTgMd(payload.week || payload.entry?.week || '-')}\nAlasan: ${escTgMd(payload.reason || 'sudah diproses sebelumnya')}`;
   }
   const e = payload.entry || {};
   const st = e.settled || {};
@@ -2035,7 +2035,7 @@ function formatAatasDetSettleTelegram(payload) {
   const m2_2x = stats.engine2_2x || {};
   const fmtR = (v) => (v == null ? '-' : `${Number(v) >= 0 ? '+' : ''}${Number(v).toFixed(3)}R`);
   return [
-    `*[E2 V2] Hasil Mingguan — Pekan ${escTgMd(e.week || '-')}*`,
+    `*[Kain (E2 V2)] Hasil Mingguan — Pekan ${escTgMd(e.week || '-')}*`,
     '',
     `Posisi: *${escTgMd(e.action || '-')} ${escTgMd(e.pair || '-')}* (${escTgMd(st.entry_day || '-')} s.d. ${escTgMd(st.exit_day || '-')})`,
     `Harga Masuk -> Tutup: ${st.px_in ?? '-'} -> ${st.px_out ?? '-'}`,
@@ -2098,7 +2098,7 @@ async function runAatasDetCycle(op, {
     return res;
   } catch (e) {
     console.warn(`daemon: runAatasDetCycle(${op}) exception:`, e.message);
-    await notify(`*AATAS Deterministik — Error (${op})*\n${e.message}`).catch(() => {});
+    await notify(`*[Kain (E2 V2)] Error (${op})*\n${e.message}`).catch(() => {});
     return { ok: false, status: 0, body: { ok: false, error: e.message } };
   }
 }
@@ -2117,20 +2117,20 @@ function formatUtcToWibLabel(utcIso) {
 
 function formatAatasAjTelegram(op, payload) {
   if (!payload || typeof payload !== 'object') {
-    return `*[PLAN AJ] Error (${escTgMd(op)})*\nRespons server kosong atau tidak valid.`;
+    return `*[Habel (AJ)] Error (${escTgMd(op)})*\nRespons server kosong atau tidak valid.`;
   }
   if (!payload.ok) {
-    return `*[PLAN AJ] Peringatan (${escTgMd(op)})*\nKode: \`${escTgMd(payload.code || 'ERROR')}\`\nDetail: ${escTgMd(payload.error || 'gagal diproses')}`;
+    return `*[Habel (AJ)] Peringatan (${escTgMd(op)})*\nKode: \`${escTgMd(payload.code || 'ERROR')}\`\nDetail: ${escTgMd(payload.error || 'gagal diproses')}`;
   }
   if (op === 'screen') {
     const sc = payload.screen || {};
     const cands = Array.isArray(sc.ordered_candidates) ? sc.ordered_candidates : [];
     if (!cands.length) {
-      return `*[PLAN AJ] Saringan Pekan ${escTgMd(sc.week || '-')}*\nTidak ada kandidat pekan tenang minggu ini (libur pantau).`;
+      return `*[Habel (AJ)] Saringan Pekan ${escTgMd(sc.week || '-')}*\nTidak ada kandidat pekan tenang minggu ini (libur pantau).`;
     }
     const list = cands.slice(0, 4).map((c) => `${c.action} ${c.pair} (pemicu ${c.driver}, mode ${c.mode})`).join('\n- ');
     return [
-      `*[PLAN AJ] Kandidat Pekan ${escTgMd(sc.week || '-')}*`,
+      `*[Habel (AJ)] Kandidat Pekan ${escTgMd(sc.week || '-')}*`,
       `Ditemukan ${cands.length} kandidat pekan tenang:`,
       `- ${escTgMd(list)}`,
       'Jadwal cek entry: Senin & Selasa pukul 19.00/20.00 WIB (08.00 New York).',
@@ -2145,7 +2145,7 @@ function formatAatasAjTelegram(op, payload) {
       ? `Masuk saat harga menyentuh pemicu ${s.trigger_price} dalam 1 jam pertama, atau masuk di harga pasar 1 jam kemudian bila bebas berita.`
       : `Tunggu 1 jam (${formatUtcToWibLabel(s.fallback_09ny_utc)}); masuk hanya bila harga belum melampaui pemicu ${s.trigger_price}.`;
     return [
-      `*[PLAN AJ] Saran Entry — Pekan ${escTgMd(s.week)}*`,
+      `*[Habel (AJ)] Saran Entry — Pekan ${escTgMd(s.week)}*`,
       '',
       `Aksi: *${escTgMd(s.action)} ${escTgMd(s.pair)}* (penggerak ${escTgMd(s.driver)}, lawan netral ${escTgMd(s.opponent)})`,
       `Harga Acuan: ${s.entry_ref} | Pemicu: *${s.trigger_price}*`,
@@ -2163,7 +2163,7 @@ function formatAatasAjTelegram(op, payload) {
     return list.map((e) => {
       const st = e.settled || {};
       return [
-        `*[PLAN AJ] Hasil Transaksi — Pekan ${escTgMd(e.week || '-')}*`,
+        `*[Habel (AJ)] Hasil Transaksi — Pekan ${escTgMd(e.week || '-')}*`,
         `Posisi: *${escTgMd(e.action)} ${escTgMd(e.pair)}* (${escTgMd(st.exit_reason || '-')})`,
         `Harga: ${st.px_in} -> ${st.px_out}`,
         `Hasil: *${fmtR(st.r_net_1x)}* (normal) | *${fmtR(st.r_net_2x)}* (biaya 2x)`,
@@ -2195,7 +2195,7 @@ async function runAatasAjCycle(op, {
     return { ok: r.ok, status: r.status, body };
   } catch (e) {
     console.warn(`daemon: runAatasAjCycle(${op}) exception:`, e.message);
-    await notify(`*[PLAN AJ] Error (${escTgMd(op)})*\n${escTgMd(e.message)}`).catch(() => {});
+    await notify(`*[Habel (AJ)] Error (${escTgMd(op)})*\n${escTgMd(e.message)}`).catch(() => {});
     return { ok: false, status: 0, body: { ok: false, error: e.message } };
   }
 }

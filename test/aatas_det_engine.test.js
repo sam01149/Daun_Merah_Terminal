@@ -456,6 +456,7 @@ test('vps/daemon.js: formatter Telegram signal/settle/DATA_STALE dan runAatasDet
     },
     stats: { combined_settled_count: 1, target_n: 100 },
   });
+  assert.ok(okSigMsg.includes('[Kain (E2 V2)]'));
   assert.ok(okSigMsg.includes('BUY GBPCAD'));
   assert.ok(okSigMsg.includes('1/100'));
   assert.ok(okSigMsg.includes('Selisih Bunga 2Y +1.58%'));
@@ -470,6 +471,7 @@ test('vps/daemon.js: formatter Telegram signal/settle/DATA_STALE dan runAatasDet
     },
     stats: { combined_settled_count: 1, target_n: 100, progress_pct: 1, engine2_1x: { net_r: 0.98 }, engine2_2x: { net_r: 0.96, max_dd: 0 } },
   });
+  assert.ok(okSettleMsg.includes('[Kain (E2 V2)]'));
   assert.ok(okSettleMsg.includes('+0.980R'));
   assert.ok(okSettleMsg.includes('1/100'));
 
