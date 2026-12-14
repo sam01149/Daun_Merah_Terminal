@@ -184,5 +184,7 @@ test('isolasi UI PLAN AJ: panel dua mesin ada di dev-auto-entry.html, nol di ind
   assert.ok(devHtml.includes('/api/admin?action=aatas_aj&op=status'));
   assert.ok(devHtml.includes('Kain (E2 V2)'));
   assert.ok(devHtml.includes('Habel (AJ)'));
+  assert.ok(devHtml.includes('id="tab-charts" role="tab"'));
+  assert.ok(devHtml.includes('function getDetChartItems()'));
   assert.equal(pubHtml.includes('aatas_aj'), false);
 });

@@ -393,7 +393,7 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
 
   <div class="tabs" role="tablist" aria-label="Menu Auto Entry Trader">
     <button type="button" class="tab active" id="tab-dash" role="tab" aria-controls="pane-dash" aria-selected="true" data-pane="dash">Dashboard</button>
-    <button type="button" class="tab aatas-control" id="tab-charts" role="tab" aria-controls="pane-charts" aria-selected="false" tabindex="-1" data-pane="charts" hidden>Chart Posisi</button>
+    <button type="button" class="tab" id="tab-charts" role="tab" aria-controls="pane-charts" aria-selected="false" tabindex="-1" data-pane="charts">Chart Posisi</button>
     <button type="button" class="tab aatas-control" id="tab-trigger" role="tab" aria-controls="pane-trigger" aria-selected="false" tabindex="-1" data-pane="trigger" hidden>Trigger Analisa</button>
     <button type="button" class="tab aatas-control" id="tab-override" role="tab" aria-controls="pane-override" aria-selected="false" tabindex="-1" data-pane="override" hidden>Setup Override</button>
     <button type="button" class="tab aatas-control" id="tab-review" role="tab" aria-controls="pane-review" aria-selected="false" tabindex="-1" data-pane="review" hidden>Position Review</button>
@@ -1678,6 +1678,9 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
     }
   }
 
+  let lastDetJson = null;
+  let lastAjJson = null;
+
   async function loadAatasDet(){
     const secret = getSecret();
     if (!secret) return;
@@ -1711,6 +1714,8 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
     if (getSecret() !== secret) return;
 
     const { status, json, errMsg } = detRes;
+    lastDetJson = json || null;
+    lastAjJson = ajRes.json || null;
     renderAatasDualOverview(json, ajRes.json);
     renderAatasAjPanel(ajRes.json, ajRes.errMsg, ajRes.status);
     if (errMsg || status !== 200 || !json || !json.ok) {
@@ -1792,7 +1797,7 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
     }
   }
   const btnRefreshDet = document.getElementById('btnRefreshDet');
-  if (btnRefreshDet) btnRefreshDet.addEventListener('click', loadAatasDet);
+  if (btnRefreshDet) btnRefreshDet.addEventListener('click', () => { chartsBuilt = false; loadAatasDet(); });
 
   async function loadDashboard(){
     const secret = getSecret();
@@ -2038,7 +2043,71 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
 
   // Setup paling relevan buat dicharting per pair: open > pending > (kalau tidak ada
   // posisi aktif) yang paling baru dibuat, supaya kartu tidak kosong walau lagi flat.
+  function getDetChartItems(){
+    const out = [];
+    const detActive = lastDetJson && Array.isArray(lastDetJson.active_signals) ? lastDetJson.active_signals : [];
+    for (const s of detActive) {
+      if (!s || !s.pair) continue;
+      const symbol = `${s.pair}=X`;
+      const isJpy = s.pair.endsWith('JPY');
+      const pipMul = isJpy ? 100 : 10000;
+      const atr1R = Number(s.atr20_weekly_1R);
+      const pipTxt = Number.isFinite(atr1R) ? `~${Math.round(atr1R * pipMul)} pip` : '-';
+      const entryTs = s.week ? Date.parse(`${s.week}T00:00:00Z`) : null;
+      const nowMs = Date.now();
+      const filledSec = entryTs && nowMs >= entryTs ? Math.round(entryTs / 1000) : null;
+      out.push({
+        symbol,
+        label: symLabel(symbol),
+        engineLabel: 'Kain (E2 V2)',
+        status: filledSec ? 'open' : 'pending',
+        bias: s.dir > 0 ? 'bullish' : 'bearish',
+        dir: s.dir > 0 ? 1 : -1,
+        action: s.action || (s.dir > 0 ? 'BUY' : 'SELL'),
+        entry_zone: s.fri_close_ref,
+        sl: null,
+        tp: null,
+        atr1R: Number.isFinite(atr1R) ? atr1R : null,
+        pipMul,
+        ts: entryTs,
+        filled_t: filledSec,
+        horizon_text: 'Tutup Sabtu 03.00 WIB (tanpa SL/TP)',
+        extra_meta: `1R: ${s.atr20_weekly_1R ?? '-'} (${pipTxt})`,
+      });
+    }
+    const ajActive = lastAjJson && Array.isArray(lastAjJson.active_signals) ? lastAjJson.active_signals : [];
+    for (const s of ajActive) {
+      if (!s || !s.pair) continue;
+      const symbol = `${s.pair}=X`;
+      const isJpy = s.pair.endsWith('JPY');
+      const pipMul = isJpy ? 100 : 10000;
+      const atr1R = Number(s.atr14);
+      const entryTs = s.entry_day ? Date.parse(`${s.entry_day}T12:00:00Z`) : null;
+      out.push({
+        symbol,
+        label: symLabel(symbol),
+        engineLabel: 'Habel (AJ)',
+        status: 'open',
+        bias: s.dir > 0 ? 'bullish' : 'bearish',
+        dir: s.dir > 0 ? 1 : -1,
+        action: s.action || (s.dir > 0 ? 'BUY' : 'SELL'),
+        entry_zone: s.trigger_price ?? s.entry_ref,
+        sl: s.sl ?? null,
+        tp: s.tp ?? null,
+        atr1R: Number.isFinite(atr1R) ? atr1R : null,
+        pipMul,
+        ts: entryTs,
+        filled_t: entryTs ? Math.round(entryTs / 1000) : null,
+        horizon_text: s.expiry_utc ? `s.d. ${fmtTs(s.expiry_utc)}` : '-',
+        extra_meta: `ATR14: ${s.atr14 ?? '-'}`,
+      });
+    }
+    return out;
+  }
+
   function pickChartSetup(symbol){
+    const detItems = getDetChartItems().filter(s => s.symbol === symbol);
+    if (detItems.length) return detItems[0];
     const rows = allRecent.filter(s => s.symbol === symbol);
     if (!rows.length) return null;
     // (2026-09-07) Empat tingkat, bukan tiga: posisi hidup (open lalu pending) menang atas
@@ -2088,6 +2157,7 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
   const chartState = {}; // symbol -> { chart, series, box, tf, setup, ro }
   function chartBoxId(symbol){ return 'chartcard_' + symbol.replace(/[^a-zA-Z0-9]/g, '_') + '_box'; }
   function chartStatusId(symbol){ return 'chartcard_' + symbol.replace(/[^a-zA-Z0-9]/g, '_') + '_status'; }
+  function chartLivePnlId(symbol){ return 'chartcard_' + symbol.replace(/[^a-zA-Z0-9]/g, '_') + '_pnl'; }
   function destroyChart(symbol){
     const st = chartState[symbol];
     if (!st) return;
@@ -2102,27 +2172,34 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
   function buildChartCard(pair){
     const symbol = pair.symbol, label = pair.label || symLabel(symbol);
     const setup = pickChartSetup(symbol);
-    const horizonHtml = setup.horizon_days != null
-      ? `${esc(setup.horizon_days)} hari (s.d. ${esc(fmtTs(setup.ts + setup.horizon_days * 86400000))})`
-      : '—';
+    const horizonHtml = setup.horizon_text
+      ? esc(setup.horizon_text)
+      : (setup.horizon_days != null
+        ? `${esc(setup.horizon_days)} hari (s.d. ${esc(fmtTs(setup.ts + setup.horizon_days * 86400000))})`
+        : '—');
     const liveBadge = YAHOO_TO_DERIV_SYMBOL[symbol]
       ? '<span class="livedot" title="Harga live dari Deriv, digilir tiap beberapa detik">live</span>'
       : '';
+    const engineBadge = setup.engineLabel
+      ? `<span class="badge pending">${esc(setup.engineLabel)}</span>`
+      : '';
+    const slTpHtml = (setup.sl != null || setup.tp != null)
+      ? `<span>SL <b>${esc(setup.sl ?? '-')}</b></span><span>TP <b>${esc(setup.tp ?? '-')}</b></span>`
+      : `<span>${esc(setup.extra_meta || 'Tanpa SL/TP tetap')}</span>`;
     return `<div class="chartcard" data-symbol="${esc(symbol)}">
       <div class="chartcard-head">
         <div>
-          <h3>${esc(label)} ${liveBadge}</h3>
+          <h3>${esc(label)} ${engineBadge} ${liveBadge}</h3>
           <div class="chartcard-meta">
-            <span class="${setup.bias === 'bullish' ? 'up' : 'down'}"><b>${esc(setup.bias || '-')}</b></span>
+            <span class="${setup.bias === 'bullish' ? 'up' : 'down'}"><b>${esc(setup.action || setup.bias || '-')}</b></span>
             <span class="badge ${esc(displayStatus(setup).cls)}">${esc(displayStatus(setup).txt)}</span>${isChartGhost(setup) ? ` <span class="badge canceled" title="Level entry/SL/TP di chart ini jejak hantu (bukan posisi hidup) — dipantau untuk mengukur apakah intervensi itu menyelamatkan atau merugikan.">hantu</span>` : ''}
-            <span>Entry <b>${esc(setup.entry_zone)}</b></span>
-            <span>SL <b>${esc(setup.sl)}</b></span>
-            <span>TP <b>${esc(setup.tp)}</b></span>
+            <span>Acuan/Entry <b>${esc(setup.entry_zone)}</b></span>
+            ${slTpHtml}
+            <span id="${chartLivePnlId(symbol)}"></span>
           </div>
           <div class="chartcard-meta">
-            <span>Dibuat <b>${esc(fmtTs(setup.ts))}</b></span>
-            <span>Filled <b>${setup.filled_t ? esc(fmtTs(setup.filled_t * 1000)) : 'menunggu fill'}</b></span>
-            <span>Horizon <b>${horizonHtml}</b></span>
+            <span>Mulai <b>${setup.ts ? esc(fmtTs(setup.ts)) : '-'}</b></span>
+            <span>Jadwal Tutup <b>${horizonHtml}</b></span>
             <span class="chart-data-status" id="${chartStatusId(symbol)}"></span>
             ${isChartGhost(setup) ? `<span>${esc(chartGhostNote(setup))}</span>` : ''}
           </div>
@@ -2151,28 +2228,42 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
     </div>`;
   }
 
+  function updateChartLivePnl(symbol){
+    const el = document.getElementById(chartLivePnlId(symbol));
+    const st = chartState[symbol];
+    if (!el || !st || !st.setup || !st.bars || !st.bars.length) return;
+    const lastBar = st.bars[st.bars.length - 1];
+    const cur = lastBar && Number.isFinite(Number(lastBar.close)) ? Number(lastBar.close) : null;
+    const entries = parseNums(st.setup.entry_zone);
+    if (cur == null || !entries.length) { el.textContent = ''; return; }
+    const entryMid = entries.reduce((a, b) => a + b, 0) / entries.length;
+    const dir = st.setup.dir || (st.setup.bias === 'bearish' ? -1 : 1);
+    const pipMul = st.setup.pipMul || (symbol.includes('JPY') ? 100 : 10000);
+    const diff = (cur - entryMid) * dir;
+    const pips = diff * pipMul;
+    const rTxt = st.setup.atr1R ? ` (${(diff / st.setup.atr1R) >= 0 ? '+' : ''}${(diff / st.setup.atr1R).toFixed(2)}R)` : '';
+    const cls = pips >= 0 ? 'up' : 'down';
+    el.innerHTML = `Live: <b class="${cls}">${cur.toFixed(symbol.includes('JPY') ? 3 : 5)} (${pips >= 0 ? '+' : ''}${pips.toFixed(1)} pip${esc(rTxt)})</b>`;
+  }
+
   function positionOverlay(symbol){
     const st = chartState[symbol];
     if (!st || !st.chart || !st.series) return;
     const { box, series, chart, setup } = st;
     box.querySelectorAll('.zoneband, .zoneline').forEach(el => el.remove());
     positionRsiBand(symbol); // dipanggil dari sini juga (bukan cuma reposisi mandiri) supaya semua trigger existing (resize/zoom/theme/refresh) otomatis ikut nge-refresh pita RSI tanpa perlu nambah call-site baru di tiap tempat
+    updateChartLivePnl(symbol);
     if (!setup) return;
     const entries = parseNums(setup.entry_zone);
-    const sl = parseNums(setup.sl)[0];
-    const tp = parseNums(setup.tp)[0];
-    if (!entries.length || sl == null || isNaN(sl) || tp == null || isNaN(tp)) return;
+    if (!entries.length) return;
     const eLo = Math.min(...entries), eHi = Math.max(...entries);
     const entryMid = (eLo + eHi) / 2;
     const yEntry = series.priceToCoordinate(entryMid);
-    const ySl = series.priceToCoordinate(sl);
-    const yTp = series.priceToCoordinate(tp);
-    if (yEntry == null || ySl == null || yTp == null) return;
-    // Zona warna dianchor mulai dari candle Filled (kalau sudah live) atau Dibuat
-    // (kalau masih pending) — biar kelihatan SEJAK KAPAN kotak ini berlaku, bukan
-    // menutupi seluruh histori chart dari kiri (permintaan user: "gatau kapan
-    // fillednya"). Fallback ke tepi kiri kalau anchor di luar jangkauan candle yang
-    // sedang dimuat (posisi lama, chart baru nampilin data terbaru saja).
+    if (yEntry == null) return;
+    const sl = parseNums(setup.sl)[0];
+    const tp = parseNums(setup.tp)[0];
+    const ySl = (sl != null && !isNaN(sl)) ? series.priceToCoordinate(sl) : null;
+    const yTp = (tp != null && !isNaN(tp)) ? series.priceToCoordinate(tp) : null;
     const anchorSec = setup.filled_t != null ? setup.filled_t : (setup.ts != null ? Math.round(setup.ts / 1000) : null);
     let xLeft = 0;
     if (anchorSec != null) {
@@ -2187,8 +2278,8 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
       d.style.height = Math.abs(height) + 'px';
       box.appendChild(d);
     };
-    band(yTp, yEntry - yTp, 'tp');
-    band(yEntry, ySl - yEntry, 'sl');
+    if (yTp != null) band(yTp, yEntry - yTp, 'tp');
+    if (ySl != null) band(yEntry, ySl - yEntry, 'sl');
     const line = (yPos, cls, text) => {
       const d = document.createElement('div');
       d.className = 'zoneline ' + cls;
@@ -2196,9 +2287,9 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
       d.innerHTML = `<span class="cap">${esc(text)}</span>`;
       box.appendChild(d);
     };
-    line(yTp, 'tp', `TP ${tp}`);
-    line(ySl, 'sl', `SL ${sl}`);
-    line(yEntry, 'entry', `Entry ${eLo === eHi ? eLo : eLo + '–' + eHi}`);
+    if (yTp != null) line(yTp, 'tp', `TP ${tp}`);
+    if (ySl != null) line(ySl, 'sl', `SL ${sl}`);
+    line(yEntry, 'entry', `${setup.engineLabel ? 'Acuan' : 'Entry'} ${eLo === eHi ? eLo : eLo + '–' + eHi}`);
   }
 
   // Pita 30-70 RSI (tinted band, sama seperti "Latar Belakang" di dialog style RSI
@@ -2703,12 +2794,23 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
   async function ensureChartsBuilt(){
     const grid = document.getElementById('chartGrid');
     if (!getSecret()) { grid.innerHTML = '<div class="empty">Login dulu untuk memuat chart.</div>'; return; }
-    const all = ACTIVE_FILTER_PAIRS.length ? ACTIVE_FILTER_PAIRS.map(sym => ({ symbol: sym, label: symLabel(sym) })) : PAIRS;
-    // Hanya pair yang BENAR-BENAR open/pending — yang sudah tp/sl/canceled tidak perlu
-    // kartu chart (riwayatnya sudah ada di tabel Riwayat Setup, tab ini murni monitoring
-    // posisi hidup, bukan arsip).
-    const pairs = all.filter(p => isChartTracked(pickChartSetup(p.symbol)));
-    if (!pairs.length) { grid.innerHTML = '<div class="empty">Tidak ada posisi open/pending saat ini.</div>'; chartsBuilt = true; return; }
+    if (!lastDetJson && !lastAjJson) {
+      grid.innerHTML = '<div class="empty">Memuat posisi aktif Kain & Habel...</div>';
+      await loadAatasDet().catch(() => {});
+    }
+    const detItems = getDetChartItems();
+    let pairs = [];
+    const seen = new Set();
+    for (const item of detItems) {
+      if (seen.has(item.symbol)) continue;
+      seen.add(item.symbol);
+      pairs.push({ symbol: item.symbol, label: item.label });
+    }
+    if (!pairs.length) {
+      const all = ACTIVE_FILTER_PAIRS.length ? ACTIVE_FILTER_PAIRS.map(sym => ({ symbol: sym, label: symLabel(sym) })) : PAIRS;
+      pairs = all.filter(p => isChartTracked(pickChartSetup(p.symbol)));
+    }
+    if (!pairs.length) { grid.innerHTML = '<div class="empty">Tidak ada posisi open/aktif di Kain (E2 V2) maupun Habel (AJ) pekan ini.</div>'; chartsBuilt = true; return; }
     grid.innerHTML = pairs.map(buildChartCard).join('');
     grid.querySelectorAll('.chart-tf').forEach(tfEl => {
       tfEl.addEventListener('click', e => {
