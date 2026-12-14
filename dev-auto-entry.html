@@ -375,7 +375,7 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
       <img src="icon.svg" alt="" width="40" height="40">
       <div><div class="eyebrow">Daun Merah / AATAS</div>
       <h1>Auto Entry Trader</h1>
-      <div class="sub">Performa dan pengelolaan posisi virtual</div></div>
+      <div class="sub">Uji maju deterministik: Mesin 1 (E2 V2) &amp; Mesin 2 (PLAN AJ)</div></div>
     </div>
     <div class="secret-status">
       <button class="themebtn" id="btnThemeToggle" title="Ganti tema terang/gelap">
@@ -392,31 +392,20 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
 
   <div class="tabs" role="tablist" aria-label="Menu Auto Entry Trader">
     <button type="button" class="tab active" id="tab-dash" role="tab" aria-controls="pane-dash" aria-selected="true" data-pane="dash">Dashboard</button>
-    <button type="button" class="tab aatas-control" id="tab-charts" role="tab" aria-controls="pane-charts" aria-selected="false" tabindex="-1" data-pane="charts">Chart Posisi</button>
-    <button type="button" class="tab aatas-control" id="tab-trigger" role="tab" aria-controls="pane-trigger" aria-selected="false" tabindex="-1" data-pane="trigger">Trigger Analisa</button>
-    <button type="button" class="tab aatas-control" id="tab-override" role="tab" aria-controls="pane-override" aria-selected="false" tabindex="-1" data-pane="override">Setup Override</button>
-    <button type="button" class="tab aatas-control" id="tab-review" role="tab" aria-controls="pane-review" aria-selected="false" tabindex="-1" data-pane="review">Position Review</button>
-    <button type="button" class="tab aatas-control" id="tab-friday" role="tab" aria-controls="pane-friday" aria-selected="false" tabindex="-1" data-pane="friday">Friday Tighten</button>
+    <button type="button" class="tab aatas-control" id="tab-charts" role="tab" aria-controls="pane-charts" aria-selected="false" tabindex="-1" data-pane="charts" hidden>Chart Posisi</button>
+    <button type="button" class="tab aatas-control" id="tab-trigger" role="tab" aria-controls="pane-trigger" aria-selected="false" tabindex="-1" data-pane="trigger" hidden>Trigger Analisa</button>
+    <button type="button" class="tab aatas-control" id="tab-override" role="tab" aria-controls="pane-override" aria-selected="false" tabindex="-1" data-pane="override" hidden>Setup Override</button>
+    <button type="button" class="tab aatas-control" id="tab-review" role="tab" aria-controls="pane-review" aria-selected="false" tabindex="-1" data-pane="review" hidden>Position Review</button>
+    <button type="button" class="tab aatas-control" id="tab-friday" role="tab" aria-controls="pane-friday" aria-selected="false" tabindex="-1" data-pane="friday" hidden>Friday Tighten</button>
   </div>
 
   <!-- ── DASHBOARD ── -->
   <div class="pane active" id="pane-dash" role="tabpanel" aria-labelledby="tab-dash">
     <p class="card" id="dashboardMode" role="status" hidden></p>
-    <!-- Quick nav (2026-08-08, rapikan dashboard) — halaman ini 9 kartu ditumpuk,
-         semua tetap ditampilkan penuh (tidak ada yang disembunyikan/dihapus), cuma
-         dikasih jalan pintas lompat-ke-bagian supaya tidak perlu scroll manual terus. -->
     <div class="quicknav">
-      <a href="#card-aatas-det">AATAS Deterministik</a>
-      <a class="aatas-control" href="#card-saldo">Saldo DeepSeek</a>
-      <a href="#card-gate">Gate Plan U</a>
-      <a href="#card-operation">Operasional &amp; Kebijakan</a>
-      <a href="#card-global">Ringkasan Global</a>
-      <a href="#card-mgmt">Manajemen &amp; Cancel-Flip</a>
-      <a href="#card-gateghost">Ghost-Tracking Gate</a>
-      <a href="#card-meta">Konsistensi &amp; Latensi</a>
-      <a href="#card-calib">Kalibrasi Confidence</a>
-      <a href="#card-symbols">Per Pair</a>
-      <a href="#card-recent">Riwayat Setup</a>
+      <a href="#card-aatas-det">Ringkasan Dua Mesin</a>
+      <a href="#aatasDetSummary">Mesin 1 [E2 V2]</a>
+      <a href="#aatasAjSummary">Mesin 2 [PLAN AJ]</a>
     </div>
 
     <div class="card" id="card-aatas-det">
@@ -438,6 +427,7 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
       <div id="aatasAjHistory" style="margin-top:12px;"></div>
     </div>
 
+    <div id="legacyAatasCards" hidden>
     <div class="card" id="card-global">
       <h2>Ringkasan Performa</h2>
       <details class="section-note"><summary>Penjelasan dan batas data</summary><p class="hint" id="globalEpochHint">Sejak AATAS live (2026-08-22), SEMUA angka agregat di kartu ini dihitung ulang HANYA dari setup kebijakan AATAS ke atas — urutan keputusannya dibalik jadi makro-dulu, jadi win rate arsitektur lama tidak bisa digabung. Angka nol di awal itu wajar, bukan data hilang: tabel Riwayat Setup di bawah tetap menampilkan seluruh histori lama apa adanya.</p></details>
@@ -531,6 +521,7 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
       </div>
       <div class="pager" id="recentPager"></div>
     </div>
+    </div><!-- /#legacyAatasCards -->
   </div>
 
   <!-- ── CHART POSISI ── -->
@@ -1805,7 +1796,13 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
   async function loadDashboard(){
     const secret = getSecret();
     if (!secret) return;
-    loadAatasDet().catch(() => {});
+    setAatasControls(false);
+    await loadAatasDet().catch(() => {});
+  }
+
+  async function _loadLegacyDashboard(){
+    const secret = getSecret();
+    if (!secret) return;
     const { status, json } = await api('setup_stats', { query: { scope: 'auto', source: 'dashboard' }, silent: true });
     if (getSecret() !== secret) return;
     const mode = document.getElementById('dashboardMode');

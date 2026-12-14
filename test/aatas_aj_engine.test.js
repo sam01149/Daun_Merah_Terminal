@@ -180,6 +180,7 @@ test('isolasi UI PLAN AJ: panel dua mesin ada di dev-auto-entry.html, nol di ind
   const pubHtml = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
   assert.ok(devHtml.includes('id="aatasDualOverview"'));
   assert.ok(devHtml.includes('id="aatasAjSummary"'));
+  assert.ok(devHtml.includes('id="legacyAatasCards" hidden'));
   assert.ok(devHtml.includes('/api/admin?action=aatas_aj&op=status'));
   assert.equal(pubHtml.includes('aatas_aj'), false);
 });
