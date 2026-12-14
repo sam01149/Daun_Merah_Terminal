@@ -2262,8 +2262,16 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
     if (yEntry == null) return;
     const sl = parseNums(setup.sl)[0];
     const tp = parseNums(setup.tp)[0];
-    const ySl = (sl != null && !isNaN(sl)) ? series.priceToCoordinate(sl) : null;
-    const yTp = (tp != null && !isNaN(tp)) ? series.priceToCoordinate(tp) : null;
+    const hasSlTp = (sl != null && !isNaN(sl)) || (tp != null && !isNaN(tp));
+    const dir = setup.dir || (setup.bias === 'bearish' ? -1 : 1);
+    const pipMul = setup.pipMul || (symbol.includes('JPY') ? 100 : 10000);
+    const dec = symbol.includes('JPY') ? 3 : 5;
+    const plus1R = (!hasSlTp && setup.atr1R) ? entryMid + dir * setup.atr1R : null;
+    const minus1R = (!hasSlTp && setup.atr1R) ? entryMid - dir * setup.atr1R : null;
+    const targetPx = (tp != null && !isNaN(tp)) ? tp : plus1R;
+    const riskPx = (sl != null && !isNaN(sl)) ? sl : minus1R;
+    const yTp = targetPx != null ? series.priceToCoordinate(targetPx) : null;
+    const ySl = riskPx != null ? series.priceToCoordinate(riskPx) : null;
     const anchorSec = setup.filled_t != null ? setup.filled_t : (setup.ts != null ? Math.round(setup.ts / 1000) : null);
     let xLeft = 0;
     if (anchorSec != null) {
@@ -2287,8 +2295,18 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
       d.innerHTML = `<span class="cap">${esc(text)}</span>`;
       box.appendChild(d);
     };
-    if (yTp != null) line(yTp, 'tp', `TP ${tp}`);
-    if (ySl != null) line(ySl, 'sl', `SL ${sl}`);
+    if (yTp != null) {
+      const lbl = (tp != null && !isNaN(tp))
+        ? `TP ${tp}`
+        : `+1R ${targetPx.toFixed(dec)} (+${Math.round(setup.atr1R * pipMul)} pip)`;
+      line(yTp, 'tp', lbl);
+    }
+    if (ySl != null) {
+      const lbl = (sl != null && !isNaN(sl))
+        ? `SL ${sl}`
+        : `-1R ${riskPx.toFixed(dec)} (-${Math.round(setup.atr1R * pipMul)} pip)`;
+      line(ySl, 'sl', lbl);
+    }
     line(yEntry, 'entry', `${setup.engineLabel ? 'Acuan' : 'Entry'} ${eLo === eHi ? eLo : eLo + '–' + eHi}`);
   }
 
@@ -2523,7 +2541,19 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
     rsi.createPriceLine({ price: 30, color: RSI_BAND_COLOR, lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: false, title: '' });
     chart.timeScale().fitContent();
 
-    chartState[symbol] = { chart, series, ma50, ma200, rsi, box, tf: useTf, bars, setup: pickChartSetup(symbol) };
+    const setup = pickChartSetup(symbol);
+    if (setup && setup.sl == null && setup.tp == null && setup.atr1R) {
+      const entries = parseNums(setup.entry_zone);
+      if (entries.length) {
+        const entryMid = entries.reduce((a, b) => a + b, 0) / entries.length;
+        const dir = setup.dir || (setup.bias === 'bearish' ? -1 : 1);
+        const pipMul = setup.pipMul || (symbol.includes('JPY') ? 100 : 10000);
+        const pips = Math.round(setup.atr1R * pipMul);
+        series.createPriceLine({ price: entryMid + dir * setup.atr1R, color: CANDLE_UP_COLOR, lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: `+1R (+${pips}p)` });
+        series.createPriceLine({ price: entryMid - dir * setup.atr1R, color: CANDLE_DOWN_COLOR, lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: `-1R (-${pips}p)` });
+      }
+    }
+    chartState[symbol] = { chart, series, ma50, ma200, rsi, box, tf: useTf, bars, setup };
     applyMarkers(symbol);
     const overlay = () => positionOverlay(symbol);
     chart.timeScale().subscribeVisibleLogicalRangeChange(overlay);
