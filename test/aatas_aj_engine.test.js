@@ -174,3 +174,12 @@ test('paritas lokal 2026-12-14: screenWeekAllModes cocok no_macro_candidate bila
   assert.ok(packed.count > 4000);
   assert.ok(packed.data_gz_b64.length < 300000); // < 300KB di Redis!
 });
+
+test('isolasi UI PLAN AJ: panel dua mesin ada di dev-auto-entry.html, nol di index.html', () => {
+  const devHtml = fs.readFileSync(path.join(__dirname, '..', 'dev-auto-entry.html'), 'utf8');
+  const pubHtml = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  assert.ok(devHtml.includes('id="aatasDualOverview"'));
+  assert.ok(devHtml.includes('id="aatasAjSummary"'));
+  assert.ok(devHtml.includes('/api/admin?action=aatas_aj&op=status'));
+  assert.equal(pubHtml.includes('aatas_aj'), false);
+});

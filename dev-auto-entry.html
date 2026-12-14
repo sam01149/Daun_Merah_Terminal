@@ -424,11 +424,18 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
         <h2>AATAS Deterministik — Uji Maju Dua Mesin</h2>
         <button id="btnRefreshDet" type="button">Muat Ulang</button>
       </div>
-      <details class="section-note"><summary>Penjelasan dan batas bukti</summary><p class="hint">Panel terpisah dan hanya-baca untuk Mesin 2 (E2_20_60_V2, Reversal FX 20d/60d + Carry Yield 2Y + Momentum Yield 2Y 60d) dalam mode PAPER_ONLY (nol biaya AI, nol uang riil, terisolasi dari setup_log_auto:v1). V1 diarsipkan terpisah. Harga simulasi memakai pembukaan per jam Senin 00.00 dan Jumat 20.00 UTC. Evaluasi Mesin 2 memerlukan 100 hasil simulasi, batas bawah CI95 positif pada biaya 2x dan DSR minimal 0,95 dengan asumsi 42 percobaan. Kelulusan hanya untuk tinjauan manual.</p></details>
+      <details class="section-note"><summary>Penjelasan dan batas bukti</summary><p class="hint">Panel terpisah dalam mode PAPER_ONLY (nol biaya AI, nol uang riil, terisolasi dari setup_log_auto:v1). Mesin 1 (E2_20_60_V2, aktif): Reversal FX 20d/60d + Carry Yield 2Y + Momentum Yield 2Y 60d dengan selisih skor minimal 2,0, simulasi Senin 00.00 UTC - Jumat 20.00 UTC, evaluasi gerbang broker 100 hasil (CI95 biaya 2x positif dan DSR minimal 0,95). Mesin 2 (PLAN_AJ_QUIET_V1, selektif): screening makro 7-mode saat pekan tenang Forex Factory + tren H4 + Wilder ATR14 + jaga berita +-60 menit, SL 1 ATR / TP 1,5 ATR / batas tutup 15:55 NY hari kerja berikutnya. Keduanya berjalan paralel dan independen.</p></details>
+      <div id="aatasDualOverview" class="grid" style="margin-bottom:12px;"></div>
+      <h3 class="subhead" style="margin-top:4px;">Mesin 1 — E2 V2 (Aktif)</h3>
       <div id="aatasDetSummary" class="grid"><div class="empty">Belum dimuat — klik Muat Ulang.</div></div>
       <div id="aatasDetActive" style="margin-top:12px;"></div>
       <div id="aatasDetYields" style="margin-top:12px;"></div>
       <div id="aatasDetHistory" style="margin-top:12px;"></div>
+      <h3 class="subhead" style="margin-top:18px;border-top:1px solid var(--border);padding-top:14px;">Mesin 2 — PLAN AJ (Selektif / Pekan Tenang)</h3>
+      <div id="aatasAjSummary" class="grid"><div class="empty">Belum dimuat — klik Muat Ulang.</div></div>
+      <div id="aatasAjActive" style="margin-top:12px;"></div>
+      <div id="aatasAjScreen" style="margin-top:12px;"></div>
+      <div id="aatasAjHistory" style="margin-top:12px;"></div>
     </div>
 
     <div class="card" id="card-global">
@@ -1568,6 +1575,117 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
     }
   }
 
+  function renderAatasDualOverview(detJson, ajJson){
+    const ovEl = document.getElementById('aatasDualOverview');
+    if (!ovEl) return;
+    const fmtR = (v) => (v == null ? '-' : `${Number(v) >= 0 ? '+' : ''}${Number(v).toFixed(2)}R`);
+    const detSt = (detJson && detJson.ok && detJson.stats) ? detJson.stats : null;
+    const detR = detSt && detSt.engine2_2x ? detSt.engine2_2x.net_r : null;
+    const detAct = detJson && Array.isArray(detJson.active_signals) ? detJson.active_signals.length : 0;
+    const ajSt = (ajJson && ajJson.ok && ajJson.stats) ? ajJson.stats : null;
+    const ajR = ajSt ? ajSt.net_r_2x : null;
+    const ajAct = ajJson && Array.isArray(ajJson.active_signals) ? ajJson.active_signals.length : 0;
+    ovEl.innerHTML = [
+      statBlock('Mesin 1 [E2 V2]', detJson?.ok ? `${detJson.enabled ? 'Aktif' : 'Nonaktif'} · ${detSt?.settled_count || 0}/${detSt?.target_n || 100}` : 'Gagal muat', detJson?.ok && detJson.enabled ? 'green' : ''),
+      statBlock('E2 V2 Net 2x / Aktif', `${fmtR(detR)} / ${detAct} sinyal`, (detR || 0) > 0 ? 'green' : (detR || 0) < 0 ? 'red' : ''),
+      statBlock('Mesin 2 [PLAN AJ]', ajJson?.ok ? `${ajJson.enabled ? 'Aktif' : 'Nonaktif'} · ${ajSt?.settled_count || 0} selesai` : 'Gagal muat', ajJson?.ok && ajJson.enabled ? 'green' : ''),
+      statBlock('PLAN AJ Net 2x / Aktif', `${fmtR(ajR)} / ${ajAct} sinyal`, (ajR || 0) > 0 ? 'green' : (ajR || 0) < 0 ? 'red' : ''),
+    ].join('');
+  }
+
+  function renderAatasAjPanel(json, errMsg, status){
+    const sumEl = document.getElementById('aatasAjSummary');
+    const actEl = document.getElementById('aatasAjActive');
+    const scrEl = document.getElementById('aatasAjScreen');
+    const histEl = document.getElementById('aatasAjHistory');
+    if (!sumEl) return;
+    if (errMsg || status !== 200 || !json || !json.ok) {
+      const msg = status === 401
+        ? 'Kunci akses administrator tidak valid.'
+        : `Gagal memuat status PLAN AJ (${errMsg || (json && json.error) || 'HTTP ' + status}).`;
+      sumEl.innerHTML = `<div class="empty">${esc(msg)}</div>`;
+      actEl.innerHTML = '';
+      scrEl.innerHTML = '';
+      histEl.innerHTML = '';
+      return;
+    }
+
+    const fmtR = (v) => (v == null ? '-' : `${Number(v) >= 0 ? '+' : ''}${Number(v).toFixed(3)}R`);
+    const st = json.stats || {};
+    const mh = json.macro_history || {};
+    const scr = json.latest_screen || null;
+    const winRate = st.settled_count > 0 ? `${Math.round((st.wins_2x / st.settled_count) * 100)}%` : '-';
+    const decisionMap = {
+      candidate_found: 'Ada Kandidat',
+      no_macro_candidate: 'Tidak Ada Kandidat / Pekan Ramai',
+    };
+    const decTxt = scr ? (decisionMap[scr.decision] || scr.decision || '-') : 'Belum screening';
+
+    sumEl.innerHTML = [
+      statBlock('Mode & Status', `${json.mode || 'PAPER_ONLY'} / ${json.enabled ? 'Aktif' : 'Nonaktif'}`, json.enabled ? 'green' : ''),
+      statBlock('Histori Makro Redis', mh.seeded ? `Siap (${mh.count} baris)` : `Belum siap (${mh.count || 0})`, mh.seeded ? 'green' : 'red'),
+      statBlock('Transaksi Selesai', `${st.settled_count || 0} (Win 2x: ${winRate})`),
+      statBlock('Net R (1x / 2x)', `${fmtR(st.net_r_1x)} / ${fmtR(st.net_r_2x)}`, (st.net_r_2x || 0) > 0 ? 'green' : (st.net_r_2x || 0) < 0 ? 'red' : ''),
+      statBlock('Screening Pekan Ini', decTxt, scr?.decision === 'candidate_found' ? 'green' : ''),
+    ].join('');
+
+    const active = Array.isArray(json.active_signals) ? json.active_signals : [];
+    if (!active.length) {
+      actEl.innerHTML = '<div class="empty">Belum ada sinyal aktif PLAN AJ pekan ini.</div>';
+    } else {
+      actEl.innerHTML = '<h3 class="subhead">Sinyal Aktif PLAN AJ</h3>' + active.map((s) => {
+        return `<div class="grid" style="margin-bottom:8px;">
+          ${statBlock('Pekan / Hari Entry', `${s.week} (${s.entry_day || '-'})`)}
+          ${statBlock('Arah & Pair', `${s.action} ${s.pair}`, s.dir > 0 ? 'green' : 'red')}
+          ${statBlock('Mode & Driver', `${s.mode || '-'} (${s.driver_ccy || '-'})`)}
+          ${statBlock('Acuan / SL / TP', `${s.entry_ref ?? '-'} / ${s.sl ?? '-'} / ${s.tp ?? '-'}`)}
+          ${statBlock('Batas Waktu (WIB)', s.expiry_utc ? fmtTs(s.expiry_utc) : '-')}
+          ${statBlock('ATR14 / Hash', `${s.atr14 ?? '-'} / ${String(s.hash || '-').slice(0, 10)}`)}
+        </div>`;
+      }).join('');
+    }
+
+    if (!scr) {
+      scrEl.innerHTML = '<div class="empty">Belum ada hasil screening pekan ini.</div>';
+    } else {
+      const counts = scr.ff_week_high_counts || {};
+      const ccyChips = ['USD', 'EUR', 'GBP', 'JPY', 'CAD', 'AUD', 'NZD', 'CHF']
+        .map((c) => `${c}: ${counts[c] || 0}`)
+        .join(' · ');
+      const cands = Array.isArray(scr.ordered_candidates) ? scr.ordered_candidates : [];
+      const candHtml = cands.length
+        ? cands.map((c) => `${c.action} ${c.pair} (${c.mode}, driver ${c.driver_ccy})`).join(' | ')
+        : 'Tidak ada pair yang lolos filter makro & pekan tenang';
+      scrEl.innerHTML = `<h3 class="subhead">Screening Terakhir: Pekan ${esc(scr.week)} (${esc(scr.as_of_utc ? fmtTs(scr.as_of_utc) : '-')})</h3>
+        <p class="hint" style="margin-top:4px;">Berita High-Impact Pekan Ini (Forex Factory): ${esc(ccyChips)}</p>
+        <p class="hint" style="margin-top:2px;">Kandidat Lolos Makro: ${esc(candHtml)}</p>`;
+    }
+
+    const entries = Array.isArray(json.entries) ? json.entries : [];
+    if (!entries.length) {
+      histEl.innerHTML = '<div class="empty">Ledger PLAN AJ masih kosong.</div>';
+    } else {
+      const rows = entries.map((e) => {
+        const s = e.settled || null;
+        return `<tr>
+          <td>${esc(e.week)}</td>
+          <td>${esc(e.action)} ${esc(e.pair)}</td>
+          <td>${esc(e.mode || '-')}</td>
+          <td>${esc(e.entry_ref ?? '-')}</td>
+          <td>${esc(`${e.sl ?? '-'} / ${e.tp ?? '-'}`)}</td>
+          <td>${s ? esc(`${s.px_in} -> ${s.px_out}`) : '-'}</td>
+          <td>${s ? esc(fmtR(s.r_gross)) : '-'}</td>
+          <td>${s ? esc(fmtR(s.r_net_1x)) : '-'}</td>
+          <td>${s ? esc(fmtR(s.r_net_2x)) : '-'}</td>
+          <td>${s ? esc(s.exit_reason || '-') : '-'}</td>
+          <td>${esc(e.status || '-')}</td>
+        </tr>`;
+      }).join('');
+      histEl.innerHTML = `<h3 class="subhead">Riwayat Transaksi PLAN AJ (${entries.length})</h3>
+        <div style="overflow-x:auto"><table><thead><tr><th>Pekan</th><th>Posisi</th><th>Mode</th><th>Acuan</th><th>SL / TP</th><th>Masuk -&gt; Keluar</th><th>Gross</th><th>Net 1x</th><th>Net 2x</th><th>Alasan</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    }
+  }
+
   async function loadAatasDet(){
     const secret = getSecret();
     if (!secret) return;
@@ -1576,8 +1694,8 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
     const yldEl = document.getElementById('aatasDetYields');
     const histEl = document.getElementById('aatasDetHistory');
     if (!sumEl) return;
-    let status = 0, json = null, errMsg = null;
-    try {
+
+    const fetchStatus = async (url) => {
       const opts = {
         method: 'GET',
         headers: { 'x-admin-secret': secret, 'x-cron-secret': secret },
@@ -1585,11 +1703,24 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
       if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) {
         opts.signal = AbortSignal.timeout(65000);
       }
-      const r = await fetch('/api/admin?action=aatas_det&op=status', opts);
-      status = r.status;
-      json = await r.json().catch(() => null);
-    } catch (e) { errMsg = e.message; }
+      try {
+        const r = await fetch(url, opts);
+        const j = await r.json().catch(() => null);
+        return { status: r.status, json: j, errMsg: null };
+      } catch (e) {
+        return { status: 0, json: null, errMsg: e.message };
+      }
+    };
+
+    const [detRes, ajRes] = await Promise.all([
+      fetchStatus('/api/admin?action=aatas_det&op=status'),
+      fetchStatus('/api/admin?action=aatas_aj&op=status'),
+    ]);
     if (getSecret() !== secret) return;
+
+    const { status, json, errMsg } = detRes;
+    renderAatasDualOverview(json, ajRes.json);
+    renderAatasAjPanel(ajRes.json, ajRes.errMsg, ajRes.status);
     if (errMsg || status !== 200 || !json || !json.ok) {
       const msg = status === 401
         ? 'Kunci akses administrator tidak valid.'
