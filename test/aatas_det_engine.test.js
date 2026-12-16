@@ -652,3 +652,81 @@ test('MIN_SCORE_SPREAD=2.0: computeScoreSpread, skip weak_signal_spread tanpa tu
   assert.equal(res.body.min_score_spread, 2.0);
   assert.equal(await redisCmd('GET', dataMod.LEDGER_KEY), null);
 });
+
+test('computeSettlement: hitung mfe_r dan mae_r untuk BUY dan SELL dari extrema H1', () => {
+  const quotes = { EURUSD: [1.1000, 1.1100] };
+  const buyEntry = {
+    week: '2026-12-07',
+    pair: 'EURUSD',
+    dir: 1,
+    atr20_weekly_1R: 0.02,
+    terms: engine.MIFX_TERMS.EURUSD,
+  };
+  const resBuy = engine.computeSettlement({
+    entry: buyEntry,
+    quotes,
+    extrema: { high: 1.1150, low: 1.0950 },
+    settledUtc: '2026-12-12T00:00:00Z',
+  });
+  assert.equal(resBuy.ok, true);
+  assert.equal(resBuy.settled.mfe_r, 0.75);
+  assert.equal(resBuy.settled.mae_r, 0.25);
+
+  const sellEntry = { ...buyEntry, dir: -1 };
+  const resSell = engine.computeSettlement({
+    entry: sellEntry,
+    quotes,
+    extrema: { high: 1.1150, low: 1.0950 },
+    settledUtc: '2026-12-12T00:00:00Z',
+  });
+  assert.equal(resSell.ok, true);
+  assert.equal(resSell.settled.mfe_r, 0.25);
+  assert.equal(resSell.settled.mae_r, 0.75);
+
+  const resNoExt = engine.computeSettlement({
+    entry: buyEntry,
+    quotes,
+    settledUtc: '2026-12-12T00:00:00Z',
+  });
+  assert.equal(resNoExt.settled.mfe_r, null);
+  assert.equal(resNoExt.settled.mae_r, null);
+});
+
+test('fetchWeeklyH1Window: ambil openClose dan extrema high/low H1 dalam pekan', async () => {
+  const start = Date.parse('2026-12-07T00:00:00Z') / 1000;
+  const end = start + 116 * 3600;
+  const payload = {
+    chart: {
+      result: [{
+        meta: { symbol: 'EURUSD=X', dataGranularity: '1h', exchangeTimezoneName: 'Europe/London' },
+        timestamp: [start, start + 3600, end],
+        indicators: {
+          quote: [{
+            open: [1.1000, 1.1020, 1.1080],
+            high: [1.1030, 1.1120, 1.1500],
+            low: [1.0960, 1.1010, 1.0500],
+          }],
+        },
+      }],
+    },
+  };
+  const win = await dataMod.fetchWeeklyH1Window('EURUSD', '2026-12-07', async () => ({
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify(payload),
+  }));
+  assert.deepEqual(win.openClose, [1.1000, 1.1080]);
+  assert.equal(win.high, 1.1120);
+  assert.equal(win.low, 1.0960);
+});
+
+test('dev-auto-entry.html: menampilkan Zona Diskon, Target MFE, MFE/MAE, dan tabel gagal Kain', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'dev-auto-entry.html'), 'utf8');
+  assert.ok(html.includes('Zona Diskon (-0.3R..-0.5R)'));
+  assert.ok(html.includes('Target MFE (+0.6R / +1R)'));
+  assert.ok(html.includes('MFE / MAE'));
+  assert.ok(html.includes('Transaksi Kain Gagal / Rugi'));
+  assert.ok(html.includes('+0.6R MFE'));
+  assert.ok(html.includes('Diskon -0.3R'));
+  assert.ok(html.includes('Diskon -0.5R'));
+});

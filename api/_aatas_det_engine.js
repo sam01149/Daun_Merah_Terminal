@@ -291,7 +291,7 @@ function conversionPair(pair) {
 }
 
 // Harga pembukaan H1 tepat Senin 00 UTC dan Jumat 20 UTC. Komisi USD 10 per lot.
-function computeSettlement({ entry, quotes, settledUtc = new Date().toISOString() }) {
+function computeSettlement({ entry, quotes, extrema = null, settledUtc = new Date().toISOString() }) {
   const p = entry.pair;
   const t = Date.parse(entry.week + 'T00:00:00Z');
   if (!(Date.parse(settledUtc) >= t + 117 * 3600000)) return { ok:false, reason:'week_incomplete' };
@@ -313,11 +313,22 @@ function computeSettlement({ entry, quotes, settledUtc = new Date().toISOString(
   const cost = (spread+1)*pipSize(p);
   const swap = op*(entry.dir > 0 ? long : short)*4/36500;
   const net = mult => ((raw - mult*cost + swap)*end - 0.0001)/risk;
+  let mfeR = null;
+  let maeR = null;
+  const hi = Number(extrema?.high);
+  const lo = Number(extrema?.low);
+  if (Number.isFinite(hi) && hi > 0 && Number.isFinite(lo) && lo > 0) {
+    const favPx = entry.dir > 0 ? Math.max(0, hi - op) : Math.max(0, op - lo);
+    const advPx = entry.dir > 0 ? Math.max(0, op - lo) : Math.max(0, hi - op);
+    mfeR = roundN(favPx * end / risk, 4);
+    maeR = roundN(advPx * end / risk, 4);
+  }
   return { ok:true, settled:{
     settled_utc:settledUtc, entry_day:entry.week, exit_day:addDaysIso(entry.week,4),
     entry_utc:new Date(t).toISOString(), exit_utc:new Date(t+116*3600000).toISOString(),
     px_in:op, px_out:cl, conversion:fx, commission_usd_lot:10,
     r_gross:raw*end/risk, r_net_1x:net(1), r_net_2x:net(2),
+    mfe_r: mfeR, mae_r: maeR,
   }};
 }
 

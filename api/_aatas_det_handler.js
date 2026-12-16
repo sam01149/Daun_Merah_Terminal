@@ -385,11 +385,21 @@ async function handleAatasDet(req, res, {
         return res.status(409).json({ok:false,code:'INPUT_INTEGRITY'});
       }
       const pairs = [...new Set([entry.pair,engine.conversionPair(entry.pair)].filter(Boolean))];
-      const quotes = Object.fromEntries(await Promise.all(pairs.map(async p =>
-        [p,await dataMod.fetchExactHours(p,entry.week,fetchImpl)])));
+      let extrema = null;
+      const quotes = Object.fromEntries(await Promise.all(pairs.map(async (p) => {
+        if (p === entry.pair && typeof dataMod.fetchWeeklyH1Window === 'function') {
+          const win = await dataMod.fetchWeeklyH1Window(p, entry.week, fetchImpl);
+          if (win && Array.isArray(win.openClose)) {
+            extrema = { high: win.high, low: win.low };
+            return [p, win.openClose];
+          }
+        }
+        return [p, await dataMod.fetchExactHours(p, entry.week, fetchImpl)];
+      })));
       const settledRes = engine.computeSettlement({
         entry,
         quotes,
+        extrema,
         settledUtc: currentNow.toISOString().replace(/\.\d{3}Z$/, 'Z'),
       });
       if (!settledRes.ok) {

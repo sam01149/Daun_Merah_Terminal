@@ -409,22 +409,43 @@ function checkSymbol(meta, pair) {
   }
 }
 
-async function fetchExactHours(pair, week, fetchImpl = fetch) {
+async function fetchWeeklyH1Window(pair, week, fetchImpl = fetch) {
   const start = Date.parse(week + 'T00:00:00Z') / 1000;
   const end = start + 116 * 3600;
-  const url = 'https://query1.finance.yahoo.com/v8/finance/chart/' + pair + '%3DX?period1=' + start + '&period2=' + (end+3600) + '&interval=1h';
+  const url = 'https://query1.finance.yahoo.com/v8/finance/chart/' + pair + '%3DX?period1=' + start + '&period2=' + (end + 3600) + '&interval=1h';
   const raw = await fetchTextWithRetry(url, { fetchImpl, retries: 1, timeoutMs: 12000 });
   const r = JSON.parse(raw)?.chart?.result?.[0];
   checkSymbol(r?.meta, pair);
-  if (!['1h','60m'].includes(r.meta.dataGranularity)) throw new Error('Interval harga bukan H1');
-  return [start,end].map(ts => {
+  if (!['1h', '60m'].includes(r.meta.dataGranularity)) throw new Error('Interval harga bukan H1');
+  const q = r.indicators?.quote?.[0] || {};
+  const openClose = [start, end].map((ts) => {
     const i = r.timestamp.indexOf(ts);
-    const px = r.indicators.quote[0].open[i];
+    const px = q.open?.[i];
     if (i < 0 || r.timestamp.lastIndexOf(ts) !== i || !Number.isFinite(px) || px <= 0) {
       throw new Error('Harga tepat UTC tidak tersedia untuk ' + pair);
     }
     return px;
   });
+  let high = -Infinity;
+  let low = Infinity;
+  for (let i = 0; i < r.timestamp.length; i++) {
+    const ts = r.timestamp[i];
+    if (ts < start || ts >= end) continue;
+    const h = Number(q.high?.[i]);
+    const l = Number(q.low?.[i]);
+    if (Number.isFinite(h) && h > 0 && h > high) high = h;
+    if (Number.isFinite(l) && l > 0 && l < low) low = l;
+  }
+  return {
+    openClose,
+    high: Number.isFinite(high) && high > 0 ? high : null,
+    low: Number.isFinite(low) && low < Infinity ? low : null,
+  };
+}
+
+async function fetchExactHours(pair, week, fetchImpl = fetch) {
+  const win = await fetchWeeklyH1Window(pair, week, fetchImpl);
+  return win.openClose;
 }
 
 function epochToUtcDate(epochSec) {
@@ -649,7 +670,7 @@ function validateDataFreshness({
 }
 
 module.exports = {
-  parseGiltZip, fetchExactHours,
+  parseGiltZip, fetchExactHours, fetchWeeklyH1Window,
   YLD_CCYS,
   PAIRS_5C,
   YIELD_CACHE_KEY,

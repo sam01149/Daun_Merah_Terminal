@@ -228,6 +228,10 @@ body.light-theme .pairtab.active{color:var(--accent);}
 .chartbox .zoneline.sl .cap{background:var(--accent);color:#fff;}
 .chartbox .zoneline.entry{background:rgba(var(--fg-rgb),.4);border-top:1px dashed rgba(var(--fg-rgb),.5);}
 .chartbox .zoneline.entry .cap{background:rgba(var(--fg-rgb),.85);color:var(--bg);}
+.chartbox .zoneline.guide-tp{background:none;border-top:1px dashed rgba(var(--green-rgb),.65);}
+.chartbox .zoneline.guide-tp .cap{background:rgba(var(--green-rgb),.2);color:var(--green);border:1px solid rgba(var(--green-rgb),.45);}
+.chartbox .zoneline.guide-disc{background:none;border-top:1px dashed rgba(56,189,248,.65);}
+.chartbox .zoneline.guide-disc .cap{background:rgba(56,189,248,.18);color:var(--blue);border:1px solid rgba(56,189,248,.45);}
 .chartbox .rsiband{position:absolute;left:0;right:56px;pointer-events:none;opacity:.12;background:#7e57c2;z-index:4;}
 .chartbox .chart-msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:10.5px;text-align:center;padding:0 16px;}
 .chartcard.noposition .chartbox{opacity:.85;}
@@ -1753,13 +1757,27 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
         const scoreRow = s.scores
           ? Object.entries(s.scores).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}: ${Number(v) >= 0 ? '+' : ''}${Number(v).toFixed(4)}`).join(' · ')
           : '-';
+        const ref = Number(s.fri_close_ref);
+        const atr1R = Number(s.atr20_weekly_1R);
+        const dir = s.dir > 0 ? 1 : -1;
+        const dec = s.pair && s.pair.endsWith('JPY') ? 3 : 5;
+        const hasGuide = Number.isFinite(ref) && Number.isFinite(atr1R) && atr1R > 0;
+        const discTxt = hasGuide
+          ? `${(ref - dir * 0.3 * atr1R).toFixed(dec)} - ${(ref - dir * 0.5 * atr1R).toFixed(dec)}`
+          : '-';
+        const mfeTxt = hasGuide
+          ? `${(ref + dir * 0.6 * atr1R).toFixed(dec)} / ${(ref + dir * 1.0 * atr1R).toFixed(dec)}`
+          : '-';
         return `<div class="grid" style="margin-bottom:8px;">
           ${statBlock('Pekan / Cutoff', `${s.week} (Jumat ${s.cutoff_friday || '-'})`)}
           ${statBlock('Arah & Pair', `${s.action} ${s.pair}`, s.dir > 0 ? 'green' : 'red')}
           ${statBlock('Long / Short', `${s.long_ccy || '-'} / ${s.short_ccy || '-'}`)}
           ${statBlock('Ref Jumat / 1R wATR', `${s.fri_close_ref ?? '-'} / ${s.atr20_weekly_1R ?? '-'}`)}
+          ${statBlock('Zona Diskon (-0.3R..-0.5R)', discTxt)}
+          ${statBlock('Target MFE (+0.6R / +1R)', mfeTxt, 'green')}
           ${statBlock('Hash Integritas', String(s.hash || '-').slice(0, 12))}
-        </div><p class="hint" style="margin-top:0;">Skor 5 mata uang: ${esc(scoreRow)}</p>`;
+        </div><p class="hint" style="margin-top:0;">Skor 5 mata uang: ${esc(scoreRow)}</p>
+        <p class="hint" style="margin-top:2px;">Patokan entry teknikal: hindari kejar harga jika Senin buka &gt; +0.2R; incar pullback di zona diskon (-0.3R s.d. -0.5R) dengan target realistis +0.6R s.d. +1.0R.</p>`;
       }).join('');
     }
 
@@ -1777,6 +1795,12 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
     if (!entries.length) {
       histEl.innerHTML = '<div class="empty">Ledger uji maju masih kosong.</div>';
     } else {
+      const fmtEx = (s) => {
+        if (!s || (s.mfe_r == null && s.mae_r == null)) return '-';
+        const mfeTxt = s.mfe_r == null ? '-' : `+${Number(s.mfe_r).toFixed(2)}R`;
+        const maeTxt = s.mae_r == null ? '-' : `-${Number(s.mae_r).toFixed(2)}R`;
+        return `${mfeTxt} / ${maeTxt}`;
+      };
       const rows = entries.map((e) => {
         const s = e.settled || null;
         return `<tr>
@@ -1788,12 +1812,38 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
           <td>${s ? esc(fmtR(s.r_gross)) : '-'}</td>
           <td>${s ? esc(fmtR(s.r_net_1x)) : '-'}</td>
           <td>${s ? esc(fmtR(s.r_net_2x)) : '-'}</td>
+          <td>${esc(fmtEx(s))}</td>
           <td>${esc(e.status || '-')}</td>
           <td><code>${esc(String(e.hash || '-').slice(0, 10))}</code></td>
         </tr>`;
       }).join('');
+      const failedEntries = entries.filter((e) => e && e.status === 'SETTLED' && e.settled && (Number(e.settled.r_net_1x) < 0 || Number(e.settled.r_gross) <= 0));
+      let failedHtml = '';
+      if (failedEntries.length) {
+        const fRows = failedEntries.map((e) => {
+          const s = e.settled;
+          const mfe = s.mfe_r == null ? null : Number(s.mfe_r);
+          const mae = s.mae_r == null ? null : Number(s.mae_r);
+          const note = mfe == null
+            ? 'MFE belum tercatat'
+            : (mfe < 0.25 ? 'Langsung berlawanan (MFE < 0.25R)' : 'Sempat searah dulu (MFE >= 0.25R)');
+          return `<tr>
+            <td>${esc(e.week)}</td>
+            <td>${esc(e.action)} ${esc(e.pair)}</td>
+            <td>${esc(e.fri_close_ref ?? '-')}</td>
+            <td>${esc(`${s.px_in} -> ${s.px_out}`)}</td>
+            <td>${esc(fmtR(s.r_gross))}</td>
+            <td>${esc(fmtR(s.r_net_1x))}</td>
+            <td>${mfe == null ? '-' : esc(`+${mfe.toFixed(2)}R`)}</td>
+            <td>${mae == null ? '-' : esc(`-${mae.toFixed(2)}R`)}</td>
+            <td>${esc(note)}</td>
+          </tr>`;
+        }).join('');
+        failedHtml = `<h3 class="subhead" style="margin-top:14px;">Transaksi Kain Gagal / Rugi (${failedEntries.length})</h3>
+          <div style="overflow-x:auto"><table><thead><tr><th>Pekan</th><th>Posisi</th><th>Ref</th><th>Masuk -&gt; Keluar</th><th>Gross</th><th>Net 1x</th><th>MFE</th><th>MAE</th><th>Catatan</th></tr></thead><tbody>${fRows}</tbody></table></div>`;
+      }
       histEl.innerHTML = `<h3 class="subhead">Riwayat Transaksi Uji Maju (${entries.length})</h3>
-        <div style="overflow-x:auto"><table><thead><tr><th>Pekan</th><th>Posisi</th><th>Ref Jumat</th><th>1R wATR</th><th>Masuk -&gt; Keluar</th><th>Gross</th><th>Net 1x</th><th>Net 2x</th><th>Status</th><th>Hash</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+        <div style="overflow-x:auto"><table><thead><tr><th>Pekan</th><th>Posisi</th><th>Ref Jumat</th><th>1R wATR</th><th>Masuk -&gt; Keluar</th><th>Gross</th><th>Net 1x</th><th>Net 2x</th><th>MFE / MAE</th><th>Status</th><th>Hash</th></tr></thead><tbody>${rows}</tbody></table></div>${failedHtml}`;
     }
   }
   const btnRefreshDet = document.getElementById('btnRefreshDet');
@@ -2306,6 +2356,17 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
         ? `SL ${sl}`
         : `-1R ${riskPx.toFixed(dec)} (-${Math.round(setup.atr1R * pipMul)} pip)`;
       line(ySl, 'sl', lbl);
+    }
+    if (!hasSlTp && setup.atr1R) {
+      const mfe06Px = entryMid + dir * 0.6 * setup.atr1R;
+      const disc03Px = entryMid - dir * 0.3 * setup.atr1R;
+      const disc05Px = entryMid - dir * 0.5 * setup.atr1R;
+      const yMfe06 = series.priceToCoordinate(mfe06Px);
+      const yDisc03 = series.priceToCoordinate(disc03Px);
+      const yDisc05 = series.priceToCoordinate(disc05Px);
+      if (yMfe06 != null) line(yMfe06, 'guide-tp', `+0.6R MFE ${mfe06Px.toFixed(dec)} (+${Math.round(0.6 * setup.atr1R * pipMul)} pip)`);
+      if (yDisc03 != null) line(yDisc03, 'guide-disc', `Diskon -0.3R ${disc03Px.toFixed(dec)}`);
+      if (yDisc05 != null) line(yDisc05, 'guide-disc', `Diskon -0.5R ${disc05Px.toFixed(dec)}`);
     }
     line(yEntry, 'entry', `${setup.engineLabel ? 'Acuan' : 'Entry'} ${eLo === eHi ? eLo : eLo + '–' + eHi}`);
   }
