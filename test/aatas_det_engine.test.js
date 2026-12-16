@@ -282,6 +282,72 @@ test('computeDsrMinTrl & computePortfolioStats: hitung MaxDD, Sharpe, DSR, progr
   assert.equal(stats.active_pair_collisions[0].same_direction, false);
 });
 
+test('handleAatasDet: ledger Habel (AJ) ikut masuk statistik gabungan dan deteksi tabrakan pair', async () => {
+  const signKain = (row) => {
+    const base = { engine: 'E2_20_60_V2', ...row };
+    return { ...base, hash: engine.computeSignalHash(base) };
+  };
+  const kainEntries = [
+    signKain({ week: '2026-11-02', pair: 'EURUSD', dir: 1, action: 'BUY', status: 'SETTLED', settled: { r_net_1x: 0.8, r_net_2x: 0.75 } }),
+    signKain({ week: '2026-11-09', pair: 'USDJPY', dir: -1, action: 'SELL', status: 'SETTLED', settled: { r_net_1x: -0.5, r_net_2x: -0.55 } }),
+    signKain({ week: '2026-12-14', pair: 'GBPCAD', dir: 1, action: 'BUY', status: 'OPEN_PROSPECTIVE', settled: null }),
+  ];
+  const ajEntries = [
+    { week: '2026-11-09', pair: 'EURGBP', dir: 1, action: 'BUY', status: 'SETTLED', settled: { r_net_1x: 1.5, r_net_2x: 1.4 } },
+    { week: '2026-12-14', pair: 'GBPCAD', dir: -1, action: 'SELL', status: 'OPEN_PROSPECTIVE', settled: null },
+  ];
+  const redisCmd = makeMemoryRedis({
+    [dataMod.LEDGER_KEY]: JSON.stringify({ engine: 'E2_20_60_V2', mode: 'PAPER_ONLY', entries: kainEntries }),
+    'aatas_aj:ledger:v1': JSON.stringify({ engine: 'PLAN_AJ_QUIET_V1', mode: 'PAPER_ONLY', screens: [], entries: ajEntries }),
+  });
+
+  const statusRes = mockRes();
+  await handleAatasDet(
+    { method: 'GET', query: { op: 'status' } },
+    statusRes,
+    { isCron: true, redisCmd }
+  );
+  assert.equal(statusRes.code, 200);
+  const stats = statusRes.body.stats;
+  assert.equal(stats.settled_count, 2);
+  assert.equal(stats.engine1_settled_count, 1);
+  assert.equal(stats.combined_settled_count, 3);
+  // Gabungan = 1.0R Habel + 0.5R Kain per pekan
+  assert.equal(stats.combined_1x.net_r, 1.65);
+  assert.equal(stats.combined_2x.net_r, 1.5);
+  assert.equal(stats.active_pair_collisions.length, 1);
+  assert.equal(stats.active_pair_collisions[0].pair, 'GBPCAD');
+  assert.equal(stats.active_pair_collisions[0].same_direction, false);
+
+  // Jalur produksi lain: op=signal already_frozen juga memakai statistik gabungan
+  const signalRes = mockRes();
+  await handleAatasDet(
+    { method: 'POST', query: { op: 'signal', week: '2026-12-14' } },
+    signalRes,
+    { isCron: true, redisCmd, fetchImpl: () => { throw new Error('tidak boleh fetch saat already_frozen'); } }
+  );
+  assert.equal(signalRes.code, 200);
+  assert.equal(signalRes.body.skipped, true);
+  assert.equal(signalRes.body.stats.engine1_settled_count, 1);
+  assert.equal(signalRes.body.stats.combined_settled_count, 3);
+  assert.equal(signalRes.body.stats.combined_1x.net_r, 1.65);
+
+  // Ledger Habel rusak tidak menggagalkan status Kain
+  const brokenRedis = makeMemoryRedis({
+    [dataMod.LEDGER_KEY]: JSON.stringify({ engine: 'E2_20_60_V2', mode: 'PAPER_ONLY', entries: kainEntries }),
+    'aatas_aj:ledger:v1': 'rusak',
+  });
+  const brokenRes = mockRes();
+  await handleAatasDet(
+    { method: 'GET', query: { op: 'status' } },
+    brokenRes,
+    { isCron: true, redisCmd: brokenRedis }
+  );
+  assert.equal(brokenRes.code, 200);
+  assert.equal(brokenRes.body.stats.engine1_settled_count, 0);
+  assert.equal(brokenRes.body.stats.combined_settled_count, 2);
+});
+
 test('getTargetMondayUtc & getLastCompletedMondayUtc: konversi jadwal UTC tanpa drift', () => {
   // Minggu 2026-12-13 22:00 UTC (Senin 05:00 WIB) -> target signal = Senin 2026-12-14
   assert.equal(engine.getTargetMondayUtc(new Date('2026-12-13T22:00:00Z')), '2026-12-14');

@@ -10,6 +10,8 @@
 const dataMod = require('./_aatas_det_data');
 const engine = require('./_aatas_det_engine');
 
+const AJ_LEDGER_KEY = 'aatas_aj:ledger:v1';
+
 function safeJsonParse(raw, fallback = null) {
   if (!raw) return fallback;
   if (typeof raw === 'object') return raw;
@@ -37,6 +39,19 @@ async function readLedger(redisCmd) {
   }
   if (raw != null) throw new Error('Format ledger tidak valid');
   return engine.createEmptyLedger();
+}
+
+// Ledger Habel (AJ) dibaca terpisah untuk statistik gabungan dan deteksi tabrakan pair.
+// Ledger rusak atau belum ada tidak boleh menggagalkan endpoint Kain.
+async function readAjEntries(redisCmd) {
+  const raw = await redisCmd('GET', AJ_LEDGER_KEY);
+  const parsed = safeJsonParse(raw, null);
+  return parsed && Array.isArray(parsed.entries) ? parsed.entries : [];
+}
+
+async function readPortfolioStats(redisCmd, entries) {
+  const ajEntries = await readAjEntries(redisCmd);
+  return engine.computePortfolioStats(entries, ajEntries);
 }
 
 async function readYieldCache(redisCmd) {
@@ -103,11 +118,12 @@ async function handleAatasDet(req, res, {
       res.setHeader('Allow', 'GET');
       return res.status(405).json({ error: 'Method Not Allowed — op=status hanya menerima GET' });
     }
-    const [ledger, yieldCache] = await Promise.all([
+    const [ledger, yieldCache, ajEntries] = await Promise.all([
       readLedger(redisCmd),
       readYieldCache(redisCmd),
+      readAjEntries(redisCmd),
     ]);
-    const stats = engine.computePortfolioStats(ledger.entries);
+    const stats = engine.computePortfolioStats(ledger.entries, ajEntries);
     const activeSignals = ledger.entries
       .filter((e) => e && e.status !== 'SETTLED')
       .sort((a, b) => String(b.week || '').localeCompare(String(a.week || '')));
@@ -176,7 +192,7 @@ async function handleAatasDet(req, res, {
         skipped: true,
         reason: 'already_frozen',
         signal: existing,
-        stats: engine.computePortfolioStats(ledger.entries),
+        stats: await readPortfolioStats(redisCmd, ledger.entries),
       });
     }
 
@@ -291,7 +307,7 @@ async function handleAatasDet(req, res, {
           skipped: true,
           reason: 'already_frozen',
           signal: already,
-          stats: engine.computePortfolioStats(latestLedger.entries),
+          stats: await readPortfolioStats(redisCmd, latestLedger.entries),
         });
       }
 
@@ -308,7 +324,7 @@ async function handleAatasDet(req, res, {
         op: 'signal',
         skipped: false,
         signal,
-        stats: engine.computePortfolioStats(latestLedger.entries),
+        stats: await readPortfolioStats(redisCmd, latestLedger.entries),
         freshness,
         yield_sources: sourceStatus,
         fx_sources: fxSources,
@@ -342,7 +358,7 @@ async function handleAatasDet(req, res, {
         skipped: true,
         reason: 'no_open_entry',
         week: targetWeek,
-        stats: engine.computePortfolioStats(ledger.entries),
+        stats: await readPortfolioStats(redisCmd, ledger.entries),
       });
     }
     if (entry.status === 'SETTLED') {
@@ -352,7 +368,7 @@ async function handleAatasDet(req, res, {
         skipped: true,
         reason: 'already_settled',
         entry,
-        stats: engine.computePortfolioStats(ledger.entries),
+        stats: await readPortfolioStats(redisCmd, ledger.entries),
       });
     }
 
@@ -396,7 +412,7 @@ async function handleAatasDet(req, res, {
           skipped: true,
           reason: 'already_settled',
           entry: idx >= 0 ? latestLedger.entries[idx] : entry,
-          stats: engine.computePortfolioStats(latestLedger.entries),
+          stats: await readPortfolioStats(redisCmd, latestLedger.entries),
         });
       }
 
@@ -415,7 +431,7 @@ async function handleAatasDet(req, res, {
         skipped: false,
         entry: latestLedger.entries[idx],
         fx_source: 'yahoo_h1_utc',
-        stats: engine.computePortfolioStats(latestLedger.entries),
+        stats: await readPortfolioStats(redisCmd, latestLedger.entries),
       });
     } finally {
       await releaseLock(redisCmd, lockKey, locked);
