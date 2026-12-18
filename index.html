@@ -93,7 +93,7 @@ body {
   position: relative; /* tanpa ini z-index di bawah tidak berlaku (butuh elemen positioned) —
     akibatnya .header-menu-dropdown (di dalam .header) kalah tumpuk melawan .regime-banner
     (sibling setelahnya di DOM, z-index:auto) saat keduanya overlap secara visual di layar
-    sempit, jadi tap di item menu (mis. "Kategori Push") malah kena regime banner di baliknya */
+    sempit, jadi tap di item menu (mis. "Kategori Notifikasi") malah kena regime banner di baliknya */
   z-index: 100;
 }
 .logo { display:flex; align-items:center; gap:9px; }
@@ -2742,6 +2742,7 @@ body.light-theme .cal-date-input { color-scheme: light; }
 .tek-news-hdr-pair { font: 700 9px 'DM Mono',monospace; color: #38bdf8; }
 .tek-news-empty { font: 10px 'DM Mono',monospace; color: var(--muted); padding: 10px 0 4px; }
 .tek-news-item {
+  display: block; text-decoration: none; color: inherit;
   background: transparent; border: 0; border-bottom: 1px solid var(--border);
   border-radius: 0; padding: 12px 4px; margin: 0;
   border-left: 0 !important;
@@ -3699,7 +3700,7 @@ body:not(.light-theme) .ringkasan-gen-btn {
         </button>
         <button class="header-menu-item" id="notifCatBtn" onclick="pushUpdateCategories();" style="display:none">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.07 4.93l-1.41 1.41M4.93 4.93l1.41 1.41M12 2v2M12 20v2M20 12h2M2 12h2M17.66 17.66l-1.41-1.41M6.34 17.66l1.41-1.41"/></svg>
-          <span>Kategori Push</span>
+          <span>Kategori Notifikasi</span>
         </button>
         <button class="header-menu-item" id="popoutBtn" onclick="popoutView();closeHeaderMenu();">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="13" height="13" rx="2"/><path d="M16 8h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-2"/></svg>
@@ -4931,7 +4932,7 @@ body:not(.light-theme) .ringkasan-gen-btn {
 <div id="pushCatModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.75);z-index:9999;align-items:center;justify-content:center">
   <div style="background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:22px 20px;width:min(340px,92vw);max-height:90vh;overflow-y:auto">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
-      <div style="font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:var(--accent)">Pilih Kategori Push</div>
+      <div style="font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:var(--accent)">Pilih Kategori Notifikasi</div>
       <button onclick="closePushCatModal()" style="background:none;border:none;color:var(--muted);font-size:20px;cursor:pointer;line-height:1">×</button>
     </div>
     <div style="font-size:10px;color:var(--muted);line-height:1.5;margin-bottom:14px">Pilih kategori berita yang ingin dikirim ke HP kamu. Market Moving selalu dikirim.</div>
@@ -5017,7 +5018,7 @@ window.addEventListener('DOMContentLoaded', () => _updateNewsLangBtn());
 
 // Stempel versi terlihat — naikkan tiap kali ada perubahan fungsional, supaya
 // gampang konfirmasi user sedang pakai build mana (lihat daun_merah.md insiden versi-lama PWA).
-const APP_VERSION = '2026.11.30.2';
+const APP_VERSION = '2026.12.18.1';
 const FETCH_URL = '/api/feeds?type=rss';
 
 // Session 158: tabel keyword & logika kategori pindah SELURUHNYA ke /newscat.js
@@ -8490,8 +8491,26 @@ document.querySelectorAll('#navViews .nvtab').forEach(btn => {
 function popoutView() {
   const view = activeView || 'feed';
   const url = location.origin + location.pathname + '#' + view;
-  const w = window.open(url, 'dm_' + view, 'width=480,height=860,resizable=yes,scrollbars=yes');
-  if (w) w.focus();
+  const baseName = 'dm_' + view;
+  // Kalau window aktif sendiri adalah window popout (window.name dm_*), memakai
+  // nama yang sama membuat window.open hanya menargetkan window ini sendiri →
+  // tidak ada window baru yang muncul (bug G+W di dalam window popout). Pakai
+  // nama unik supaya tetap membuka window baru.
+  const isPopoutWindow = /^dm_/.test(window.name || '');
+  const winName = isPopoutWindow ? (baseName + '_' + Date.now()) : baseName;
+  let w = null;
+  try {
+    w = window.open(url, winName, 'width=480,height=860,resizable=yes,scrollbars=yes');
+  } catch (e) {}
+  if (w) { w.focus(); return; }
+  // Fallback kalau window.open diblokir popup blocker: buka lewat anchor target=_blank.
+  const a = document.createElement('a');
+  a.href = url;
+  a.target = '_blank';
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
 }
 
 function restoreViewFromHash() {
@@ -17775,16 +17794,20 @@ function renderTekNews() {
   const af = tekAFCache[tekPair];
   if (af && af.items && af.items.length > 0) {
     html += af.items.map(item => {
-      const safeLink = (item.link || '').replace(/'/g, "\\'");
-      const linkClass = safeLink ? ' tek-news-item-link' : '';
-      const clickAttr = safeLink ? ' onclick="openLink(\'' + safeLink + '\')"' : '';
-      return '<div class="tek-news-item' + linkClass + '"' + clickAttr + '>'
+      const rawLink = String(item.link || '').trim();
+      const safeHref = /^https?:\/\//i.test(rawLink) ? rawLink : '';
+      // Anchor asli (bukan window.open via onclick) — tidak kena popup blocker,
+      // tetap bisa diklik di window popout/PWA, dan bisa dibuka di tab baru.
+      const hrefAttr = safeHref ? ' href="' + escHtml(safeHref).replace(/"/g, '&quot;') + '" target="_blank" rel="noopener noreferrer"' : '';
+      const tagOpen = safeHref ? '<a class="tek-news-item tek-news-item-link"' + hrefAttr + '>' : '<div class="tek-news-item">';
+      const tagClose = safeHref ? '</a>' : '</div>';
+      return tagOpen
         + '<div class="tek-news-meta">'
         + '<span class="tek-news-time">' + fmtTime(item.pubDate) + ' · ' + fmtTimeAgo(item.pubDate) + '</span>'
         + '<span class="tek-news-cat" style="background:rgba(56,189,248,.15);color:#38bdf8">AF · tek</span>'
         + '</div>'
         + '<div class="tek-news-title">' + escHtml(item.title) + '</div>'
-        + '</div>';
+        + tagClose;
     }).join('');
   }
 

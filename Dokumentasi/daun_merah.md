@@ -11,12 +11,24 @@ FORMAT   : ## Changelog Session NNN (YYYY-MM-DD) — Judul   (sesi terbaru SELAL
 Entri yang melanggar = salah tempat, wajib dipindah.
 ```
 
-> **Last updated:** 2026-12-11 (Session 529 — penguatan aturan larangan atribusi AI di commit)
+> **Last updated:** 2026-12-18 (Session 530 — fix G+W di window popout, link ActionForex jadi anchor asli, teks Kategori Notifikasi)
 > **Branch:** main — semua perubahan deployed ke production
 > **Working directory:** `c:\Users\sam\Documents\kerja\Daun_Merah`
 > **Struktur dokumentasi:** mulai dari [peta dokumentasi](README.md); semua file `daun_merah*.md` berada di folder ini (dipindah dari root). Referensi khusus: [daun_merah_ai.md](daun_merah_ai.md) (pemakaian AI: fitur, provider, limit, estimasi frekuensi) dan [daun_merah_vendor.md](daun_merah_vendor.md) (inventaris vendor/layanan eksternal).
 
 **Catatan riset S365:** evaluasi set lima pair AATAS menyimpulkan pair saat ini sudah cukup untuk fase asisten entry. Perluas pair hanya setelah outcome bersih per pair dan kualitas sumber harga cukup; rinciannya di `professional_llm_trader/riset.md` S365.
+
+## Changelog Session 530 (2026-12-18) — Fix G+W di window popout, link ActionForex, label Kategori Notifikasi
+
+**Permintaan user.** Tiga hal di UI: (1) shortcut G+W "Buka di Window Baru" tidak berfungsi, (2) klik link website ActionForex di Berita Terkait tab Teknikal tidak berfungsi untuk pair yang menyediakan, (3) ganti teks "Kategori Push" menjadi "Kategori Notifikasi".
+
+**Root cause G+W.** `popoutView()` memanggil `window.open(url, 'dm_' + view, ...)`. Window hasil popout itu sendiri punya `window.name = 'dm_<view>'`, sehingga saat G+W dipicu dari dalam window popout, `window.open` dengan nama yang sama hanya menargetkan window itu sendiri dan tidak membuka window baru. Direproduksi dengan Playwright: popout tab Teknikal (`window.name = dm_teknikal`), tekan G lalu W -> jumlah window tetap. Fix: saat `window.name` berawalan `dm_`, pakai nama unik `dm_<view>_<timestamp>`; plus fallback anchor `target="_blank"` kalau `window.open` mengembalikan null (popup blocker).
+
+**Link ActionForex.** Card AF di `renderTekNews()` sebelumnya `<div onclick="openLink(...)">` yang memanggil `window.open(url, '_blank')`. Diganti anchor asli `<a href="https://..." target="_blank" rel="noopener noreferrer">` (link non-http(s) tetap fallback `<div>`), dengan `.tek-news-item` diberi `display:block; text-decoration:none; color:inherit` supaya tampilan sama. Anchor tidak terkena popup blocker dan tetap jalan di window popout/PWA; bekerja untuk semua 6 pair yang punya feed ActionForex (EURUSD, GBPUSD, USDJPY, USDCAD, USDCHF, AUDUSD); NZDUSD/XAUUSD memang tidak punya feed. `openLink()` dibiarkan ada (tidak dihapus).
+
+**Label.** `index.html`: menu header "Kategori Push" -> "Kategori Notifikasi" dan judul modal "Pilih Kategori Push" -> "Pilih Kategori Notifikasi" (komentar CSS ikut disesuaikan). `APP_VERSION` HTML + `sw.js` lockstep `2026.12.18.1`.
+
+**Verifikasi.** `npm test` 1796/1796 hijau. Verifikasi lokal Playwright: label menu/modal benar; G+W di main window membuka window baru, dan G+W dari dalam window popout sekarang juga membuka window baru (sebelumnya tidak); anchor AF punya `href`/`target`/`rel` benar untuk 6 pair dan klik membuka tab baru; screenshot section Berita Terkait sama gayanya. Verifikasi live production setelah deploy.
 
 ## Changelog Session 529 (2026-12-11) — Penguatan larangan atribusi AI di commit
 
