@@ -53,6 +53,7 @@ asset/
 # Jurnal offline, arsip sumber, dan pengaturan perkakas workspace lokal
 /standalone/
 /Dokumentasi/prime_academy_transkrip.md
+/Dokumentasi/Daun_Merah_Rapat.md
 /.vscode/settings.json
 /.freebuff/
 /.venv/
