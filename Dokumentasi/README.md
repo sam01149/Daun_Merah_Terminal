@@ -68,6 +68,7 @@ rincian pekerjaan auto-entry ditautkan ke folder khususnya.
 | Vendor, hosting, sumber data, status diterima/ditolak | [daun_merah_vendor.md](daun_merah_vendor.md) | Inventaris yang sama; alasan eksperimen khusus di riset auto-entry |
 | Metode audit berulang | `audit_daun_merah.md` §1–2 lalu §3.x (lokal) | `professional_llm_trader/audit_workflow.md` (lokal) |
 | Kelayakan dan prosedur penambahan pair | Ikuti fitur terkait | `professional_llm_trader/pair_workflow.md` (lokal) |
+| Rapat dan diskusi user–AI, status keputusan | [catatan_rapat_diskusi.md](catatan_rapat_diskusi.md) | Sama (lintas cakupan) |
 | Notulen CME 8 Agustus 2026 | [Penunjuk lokasi lama](ringkasan_rapat_auto_entry_cme.md) | [Snapshot historis](professional_llm_trader/rapat_auto_entry_cme_2026-08-08.md), tersedia di GitHub |
 
 **Arsitektur dan alur kode:** cari heading `Ringkasan Proyek`, `Stack Teknis`,
