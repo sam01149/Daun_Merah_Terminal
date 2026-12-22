@@ -729,4 +729,97 @@ test('dev-auto-entry.html: menampilkan Zona Diskon, Target MFE, MFE/MAE, dan tab
   assert.ok(html.includes('+0.6R MFE'));
   assert.ok(html.includes('Diskon -0.3R'));
   assert.ok(html.includes('Diskon -0.5R'));
+  assert.ok(html.includes('overdue_signals'));
+  assert.ok(html.includes('116 * 3600000'));
+});
+
+test('runAatasDetCycle: silentIfSkipped menekan spam Telegram pada no_open_entry dan tetap lapor hasil settle', async () => {
+  const prevSecret = process.env.CRON_SECRET;
+  const daemonPath = require.resolve('../vps/daemon');
+  const prevCache = require.cache[daemonPath];
+  process.env.CRON_SECRET = 'test-secret';
+  delete require.cache[daemonPath];
+  try {
+    const freshDaemon = require('../vps/daemon');
+    const sent = [];
+    const noopRes = await freshDaemon.runAatasDetCycle('settle', {
+      silentIfSkipped: true,
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, op: 'settle', skipped: true, reason: 'no_open_entry' }),
+      }),
+      notify: async (m) => { sent.push(m); },
+      retryDelayMs: 1,
+    });
+    assert.equal(noopRes.ok, true);
+    assert.equal(sent.length, 0);
+
+    const settledRes = await freshDaemon.runAatasDetCycle('settle', {
+      silentIfSkipped: true,
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          op: 'settle',
+          skipped: false,
+          entry: {
+            week: '2026-12-14', action: 'BUY', pair: 'GBPCAD',
+            settled: { entry_day: '2026-12-14', exit_day: '2026-12-18', px_in: 1.85, px_out: 1.84, r_gross: -0.64, r_net_1x: -0.66, r_net_2x: -0.67 },
+          },
+          stats: { settled_count: 1, target_n: 100, progress_pct: 1, engine2_2x: { net_r: -0.67 } },
+        }),
+      }),
+      notify: async (m) => { sent.push(m); },
+      retryDelayMs: 1,
+    });
+    assert.equal(settledRes.ok, true);
+    assert.equal(sent.length, 1);
+    assert.ok(sent[0].includes('Hasil Mingguan'));
+  } finally {
+    if (prevSecret === undefined) delete process.env.CRON_SECRET;
+    else process.env.CRON_SECRET = prevSecret;
+    if (prevCache) require.cache[daemonPath] = prevCache;
+    else delete require.cache[daemonPath];
+  }
+});
+
+test('op=status memisahkan overdue_signals dari active_signals setelah pekan berakhir', async () => {
+  const makeEntry = (week, pair) => {
+    const rec = {
+      engine: engine.ENGINE_ID,
+      week,
+      cutoff_friday: engine.addDaysIso(week, -3),
+      pair,
+      dir: 1,
+      action: 'BUY',
+      status: 'OPEN_PROSPECTIVE',
+      settled: null,
+    };
+    rec.hash = engine.computeSignalHash(rec);
+    return rec;
+  };
+  const overdueEntry = makeEntry('2026-12-14', 'GBPCAD');
+  const activeEntry = makeEntry('2026-12-21', 'GBPJPY');
+  const store = new Map([
+    [dataMod.LEDGER_KEY, JSON.stringify({ engine: engine.ENGINE_ID, mode: engine.ENGINE_MODE, entries: [overdueEntry, activeEntry] })],
+  ]);
+  const redisCmd = async (cmd, key) => (cmd === 'GET' ? (store.get(key) ?? null) : 'OK');
+  const handler = require('../api/_aatas_det_handler');
+  let body;
+  const res = {
+    setHeader() {},
+    status() { return this; },
+    json(data) { body = data; return this; },
+  };
+  await handler.handleAatasDet(
+    { method: 'GET', query: { op: 'status' } },
+    res,
+    { isCron: true, redisCmd, now: () => new Date('2026-12-22T04:30:00Z') },
+  );
+  assert.equal(body.ok, true);
+  assert.equal(body.last_completed_monday_utc, '2026-12-14');
+  assert.deepEqual(body.active_signals.map((e) => e.week), ['2026-12-21']);
+  assert.deepEqual(body.overdue_signals.map((e) => e.week), ['2026-12-14']);
 });

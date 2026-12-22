@@ -124,9 +124,12 @@ async function handleAatasDet(req, res, {
       readAjEntries(redisCmd),
     ]);
     const stats = engine.computePortfolioStats(ledger.entries, ajEntries);
-    const activeSignals = ledger.entries
+    const lastCompletedMonday = engine.getLastCompletedMondayUtc(currentNow);
+    const openEntries = ledger.entries
       .filter((e) => e && e.status !== 'SETTLED')
       .sort((a, b) => String(b.week || '').localeCompare(String(a.week || '')));
+    const overdueSignals = openEntries.filter((e) => e.week && e.week <= lastCompletedMonday);
+    const activeSignals = openEntries.filter((e) => !e.week || e.week > lastCompletedMonday);
     const yieldHealth = summarizeYieldHealth(yieldCache, currentNow.toISOString().slice(0, 10));
     return res.status(200).json({
       ok: true,
@@ -135,8 +138,10 @@ async function handleAatasDet(req, res, {
       min_score_spread: engine.MIN_SCORE_SPREAD,
       enabled: !detDisabled,
       target_monday_utc: engine.getTargetMondayUtc(currentNow),
+      last_completed_monday_utc: lastCompletedMonday,
       yield_health: yieldHealth,
       active_signals: activeSignals,
+      overdue_signals: overdueSignals,
       stats,
       entries: [...ledger.entries].sort((a, b) => String(b.week || '').localeCompare(String(a.week || ''))),
     });

@@ -1947,14 +1947,19 @@ function startScheduler() {
   //   - Minggu 22:00 UTC (Senin 05:00 WIB): bekukan sinyal pekan ini (bantalan 2 jam sebelum 07:00 WIB)
   //   - Sabtu  00:00 UTC (Sabtu 07:00 WIB): settle pekan selesai + lapor progres N/100
   if (process.env.AATAS_DET_ENABLED === '1') {
-    // Mesin 1: E2 V2 (aktif, ~34 transaksi/tahun)
+    // Mesin 1: Kain (E2 V2) (aktif, ~34 transaksi/tahun)
     cron.schedule('0 22 * * 0', () => runAatasDetCycle('signal').catch(e => console.warn('daemon: aatas_det signal gagal:', e.message)), { timezone: 'UTC' });
     cron.schedule('0 0 * * 6', () => runAatasDetCycle('settle').catch(e => console.warn('daemon: aatas_det settle gagal:', e.message)), { timezone: 'UTC' });
-    // Mesin 2: PLAN AJ (selektif/pekan tenang, ~6-7 transaksi/tahun) — independen dari E2 V2
+    // Catch-up harian bila settle Sabtu pagi gagal sementara (tanpa spam Telegram saat tidak ada posisi overdue)
+    cron.schedule('0 1 * * 0-5', () => runAatasDetCycle('settle', { silentIfSkipped: true }).catch(e => console.warn('daemon: aatas_det settle catch-up gagal:', e.message)), { timezone: 'UTC' });
+    setTimeout(() => {
+      runAatasDetCycle('settle', { silentIfSkipped: true }).catch(e => console.warn('daemon: aatas_det startup settle catch-up gagal:', e.message));
+    }, 15000).unref();
+    // Mesin 2: Habel (AJ) (selektif/pekan tenang, ~6-7 transaksi/tahun) — independen dari E2 V2
     cron.schedule('15 22 * * 0', () => runAatasAjCycle('screen').catch(e => console.warn('daemon: aatas_aj screen gagal:', e.message)), { timezone: 'UTC' });
     cron.schedule('5 12,13 * * 1,2', () => runAatasAjCycle('check').catch(e => console.warn('daemon: aatas_aj check gagal:', e.message)), { timezone: 'UTC' });
     cron.schedule('5 21 * * 2,3,4', () => runAatasAjCycle('settle').catch(e => console.warn('daemon: aatas_aj settle gagal:', e.message)), { timezone: 'UTC' });
-    console.log('daemon: AATAS Deterministik aktif — Kain (E2 V2) (Senin 05:00 WIB & Sabtu 07:00 WIB) + Habel (AJ) (screen Senin 05:15 WIB, cek 08:05 NY, settle 04:05 WIB)');
+    console.log('daemon: AATAS Deterministik aktif — Kain (E2 V2) (Senin 05:00 WIB, Sabtu 07:00 WIB, catch-up settle harian 08:00 WIB + startup) + Habel (AJ) (screen Senin 05:15 WIB, cek 08:05 NY, settle 04:05 WIB)');
   } else {
     console.log('daemon: PLAN AK AATAS Deterministik nonaktif (set AATAS_DET_ENABLED=1 untuk mengaktifkan)');
   }
@@ -2087,10 +2092,15 @@ async function runAatasDetCycle(op, {
   fetchImpl = fetch,
   notify = sendTelegram,
   retryDelayMs = TRIGGER_RETRY_DELAY_MS,
+  silentIfSkipped = false,
 } = {}) {
   try {
     const res = await triggerAatasDetWithRetry(op, { fetchImpl, retryDelayMs });
     const payload = res.body || { ok: false, error: `HTTP ${res.status}` };
+    const quietSkipReasons = new Set(['no_open_entry', 'already_settled', 'lock_busy']);
+    if (silentIfSkipped && payload.ok && payload.skipped && quietSkipReasons.has(payload.reason)) {
+      return res;
+    }
     const msg = op === 'signal'
       ? formatAatasDetSignalTelegram(payload)
       : formatAatasDetSettleTelegram(payload);
