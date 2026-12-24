@@ -11,7 +11,7 @@ FORMAT   : ## Changelog Session NNN (YYYY-MM-DD) — Judul   (sesi terbaru SELAL
 Entri yang melanggar = salah tempat, wajib dipindah.
 ```
 
-> **Last updated:** 2026-12-24 (Session 531 — endpoint signal-only Goldie v3.1 + Guard G1 Anti-BOS 24j untuk cron-job.org ke Telegram)
+> **Last updated:** 2026-12-24 (Session 531 — integrasi Mesin 3 Goldie v3.1 + ledger Net 1x/2x ke dev-auto-entry.html dan endpoint cron-job.org)
 > **Branch:** main — semua perubahan deployed ke production
 > **Working directory:** `c:\Users\sam\Documents\kerja\Daun_Merah`
 > **Struktur dokumentasi:** mulai dari [peta dokumentasi](README.md); semua file `daun_merah*.md` berada di folder ini (dipindah dari root). Referensi khusus: [daun_merah_ai.md](daun_merah_ai.md) (pemakaian AI: fitur, provider, limit, estimasi frekuensi) dan [daun_merah_vendor.md](daun_merah_vendor.md) (inventaris vendor/layanan eksternal).
@@ -26,8 +26,9 @@ Entri yang melanggar = salah tempat, wajib dipindah.
 - Modul murni `api/_goldie.js`: tiga mesin OnNewBar H1 (`RSI2 Turn`, `EMA20 Pullback + Trailing`, `NY Open 19WIB`) ditambah **Upgrade A (Guard G1 Anti-BOS 24 jam)** yang menahan sinyal berlawanan saat 6 candle H1 terakhir baru menjebol High/Low 24 jam sebelumnya (uji historis 6 tahun Exness menaikkan return `+164,6%` -> `+190,7%` dan OOS WR `47,9%` -> `49,0%`).
 - Endpoint `GET /api/admin?action=goldie_tick` di `api/admin.js` (terlindungi header `x-cron-secret`, terisolasi dari AATAS/auto-entry, otomatis skip saat pasar FX tutup akhir pekan, dedup per bar H1 di 1 key Redis `goldie:state:v1`, dan mendukung `?dry_run=1` serta `?test_notify=1`). Sumber candle menggunakan `fetchDerivCandles('GC=F', ...)` (`frxXAUUSD` spot H1/H4/D1).
 - Pengiriman notifikasi sinyal baru, saran geser trailing stop, batas waktu tahan, dan info SL/TP virtual dikirim via `_sendTelegramRaw` tanpa emoji.
+- Integrasi **Mesin 3 — Goldie (v3.1 XAU/USD)** ke `dev-auto-entry.html` (berdampingan dengan Kain E2 V2 dan Habel AJ): ledger `goldie:ledger:v1` (maks 500 entri, ditulis hanya saat sinyal selesai, biaya Net 1x `$0,10/oz` & Net 2x `$0,40/oz`), endpoint read-only `?action=goldie_tick&op=status`, kartu ringkasan gabungan 3 mesin (`aatasDualOverview`), panel status/aktif/riwayat Mesin 3 (`aatasGoldieSummary/Active/History`), serta integrasi posisi aktif XAU/USD (`GC=F`) ke tab `Chart Posisi`.
 
-**Verifikasi.** Unit test `test/goldie.test.js` (4/4 hijau) dan seluruh suite `npm test` lulus; dry-run live terhadap feed Deriv `frxXAUUSD` menyelesaikan fetch H1/H4/D1 dalam ~1,4 detik dan menghasilkan status tren/ATR konsisten.
+**Verifikasi.** Unit test `test/goldie.test.js` (6/6 hijau) dan seluruh suite `npm test` (1811/1811) lulus; dry-run live terhadap feed Deriv `frxXAUUSD` menyelesaikan fetch H1/H4/D1 dalam ~1,4 detik, serta `goldie:state:v1` terverifikasi aktif di Redis produksi dari panggilan `cron-job.org`.
 
 ## Changelog Session 530 (2026-12-18) — Fix G+W di window popout, link ActionForex, label Kategori Notifikasi
 

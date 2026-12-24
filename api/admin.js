@@ -10489,8 +10489,54 @@ async function goldieTickHandler(req, res, isCron) {
 
   const nowDate = new Date();
   const nowSec = Math.floor(nowDate.getTime() / 1000);
+  const op = String(req.query.op || '').trim().toLowerCase();
   const dryRun = req.query.dry_run === '1';
   const testNotify = req.query.test_notify === '1';
+
+  // Read-only status untuk dashboard dev-auto-entry.html (Mesin 3 — Goldie)
+  if (op === 'status') {
+    try {
+      const [rawState, rawLedger] = await Promise.all([
+        redisCmd('GET', goldie.GOLDIE_STATE_KEY),
+        redisCmd('GET', goldie.GOLDIE_LEDGER_KEY),
+      ]);
+      const st = goldie.parseState(rawState);
+      const ledger = goldie.parseLedger(rawLedger);
+      const stats = goldie.computeGoldieLedgerStats(ledger);
+      const activeSignals = Object.values(st.slots)
+        .filter(Boolean)
+        .map(s => ({
+          key: s.key,
+          engine: s.name,
+          pair: 'XAUUSD',
+          action: s.side > 0 ? 'BUY' : 'SELL',
+          dir: s.side,
+          open_px: s.openPx,
+          sl: s.sl,
+          sl_init: s.initSl != null ? s.initSl : s.sl,
+          tp: s.tp || null,
+          sl_dist: s.slDist,
+          open_utc: s.openEpoch ? new Date(s.openEpoch * 1000).toISOString() : null,
+          max_hold_h: s.maxHoldH || 0,
+          exit_plan: s.exitPlan || '-',
+        }));
+      return res.status(200).json({
+        ok: true,
+        enabled: true,
+        mode: 'SIGNAL_ONLY',
+        version: st.version || '3.1',
+        guard: 'G1 Anti-BOS 24j',
+        last_evaluated_h1_utc: st.lastEvaluatedH1 ? new Date(st.lastEvaluatedH1 * 1000).toISOString() : null,
+        last_summary: st.lastSummary || null,
+        updated_at: st.updatedAt || null,
+        active_signals: activeSignals,
+        stats,
+        entries: ledger.entries,
+      });
+    } catch (e) {
+      return res.status(500).json({ ok: false, error: e.message });
+    }
+  }
 
   if (testNotify) {
     const wib = new Date((nowSec + 7 * 3600) * 1000).toISOString().slice(11, 16);
@@ -10544,6 +10590,11 @@ async function goldieTickHandler(req, res, isCron) {
 
     if (!dryRun) {
       await redisCmd('SET', goldie.GOLDIE_STATE_KEY, JSON.stringify(result.state));
+      if (Array.isArray(result.closedTrades) && result.closedTrades.length > 0) {
+        const rawLedger = await redisCmd('GET', goldie.GOLDIE_LEDGER_KEY);
+        const nextLedger = goldie.appendLedgerEntries(rawLedger, result.closedTrades, nowSec);
+        await redisCmd('SET', goldie.GOLDIE_LEDGER_KEY, JSON.stringify(nextLedger));
+      }
       for (const msg of result.messages) {
         await _sendTelegramRaw(msg, { logPrefix: 'goldie' });
       }
@@ -10559,6 +10610,7 @@ async function goldieTickHandler(req, res, isCron) {
       trend: result.trend,
       rolloverSkipped: result.rolloverSkipped,
       newSignals: result.newSignals.map(s => ({ engine: s.name, dir: s.side > 0 ? 'BUY' : 'SELL', openPx: s.openPx, sl: s.sl, tp: s.tp })),
+      closedTrades: (result.closedTrades || []).map(t => ({ engine: t.engine, dir: t.action, reason: t.exit_reason, r_net_2x: t.r_net_2x })),
       blockedByG1: result.blockedByG1,
       messagesSent: dryRun ? 0 : result.messages.length,
       activeSlots: Object.keys(result.state.slots).filter(k => Boolean(result.state.slots[k])),

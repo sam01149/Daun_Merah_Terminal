@@ -5,9 +5,15 @@
 // tidak pernah duplikat atau ter-reset, lalu notifikasi dikirim ke Telegram.
 // Underscore prefix = bukan route Vercel tersendiri (slot 12/12 Hobby penuh).
 
-const GOLDIE_STATE_KEY = 'goldie:state:v1';
-const GOLDIE_LOCK_KEY  = 'lock:goldie_tick';
-const MAX_CONCURRENT   = 3;
+const GOLDIE_STATE_KEY  = 'goldie:state:v1';
+const GOLDIE_LEDGER_KEY = 'goldie:ledger:v1';
+const GOLDIE_LOCK_KEY   = 'lock:goldie_tick';
+const MAX_CONCURRENT    = 3;
+const MAX_LEDGER_ENTRIES = 500;
+// Biaya round-trip Emas per oz: 1x = Exness Raw ($0.03 spread + $0.07 komisi = $0.10),
+// 2x = stress/standard ($0.30 spread + $0.10 komisi/slippage = $0.40).
+const GOLD_COST_1X_USD  = 0.10;
+const GOLD_COST_2X_USD  = 0.40;
 
 const DEFAULT_CFG = {
   atrPeriod: 14,
@@ -110,6 +116,116 @@ function utcDayKey(epochSec) {
 
 function round2(v) {
   return Math.round(Number(v) * 100) / 100;
+}
+
+function round3(v) {
+  return Math.round(Number(v) * 1000) / 1000;
+}
+
+function defaultLedger() {
+  return { version: '3.1', entries: [], updatedAt: null };
+}
+
+function parseLedger(raw) {
+  if (!raw) return defaultLedger();
+  try {
+    const p = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!p || !Array.isArray(p.entries)) return defaultLedger();
+    return { version: '3.1', entries: p.entries.filter(Boolean), updatedAt: p.updatedAt || null };
+  } catch (_) {
+    return defaultLedger();
+  }
+}
+
+function buildSettledEntry(slot, exitPx, exitEpoch, reason) {
+  const slDist = Math.max(Number(slot.slDist) || 0.50, 0.50);
+  const pnlUsd = slot.side > 0 ? (exitPx - slot.openPx) : (slot.openPx - exitPx);
+  const rGross = pnlUsd / slDist;
+  const rNet1x = rGross - (GOLD_COST_1X_USD / slDist);
+  const rNet2x = rGross - (GOLD_COST_2X_USD / slDist);
+  return {
+    id: `g_${slot.openEpoch}_${slot.key}`,
+    pair: 'XAUUSD',
+    key: slot.key,
+    engine: slot.name,
+    action: slot.side > 0 ? 'BUY' : 'SELL',
+    dir: slot.side,
+    open_utc: new Date(slot.openEpoch * 1000).toISOString(),
+    close_utc: new Date(exitEpoch * 1000).toISOString(),
+    entry_px: round2(slot.openPx),
+    exit_px: round2(exitPx),
+    sl_init: round2(slot.initSl != null ? slot.initSl : slot.sl),
+    sl_final: round2(slot.sl),
+    tp: slot.tp ? round2(slot.tp) : null,
+    sl_dist: round2(slDist),
+    exit_reason: reason,
+    pnl_usd: round2(pnlUsd),
+    r_gross: round3(rGross),
+    r_net_1x: round3(rNet1x),
+    r_net_2x: round3(rNet2x),
+    status: 'settled',
+  };
+}
+
+function appendLedgerEntries(ledger, closedTrades, nowSec = Math.floor(Date.now() / 1000)) {
+  const cur = parseLedger(ledger);
+  if (!Array.isArray(closedTrades) || closedTrades.length === 0) return cur;
+  const seen = new Set(cur.entries.map(e => e.id));
+  const added = [];
+  for (const t of closedTrades) {
+    if (!t || !t.id || seen.has(t.id)) continue;
+    seen.add(t.id);
+    added.push(t);
+  }
+  const merged = [...added.reverse(), ...cur.entries].slice(0, MAX_LEDGER_ENTRIES);
+  return {
+    version: '3.1',
+    entries: merged,
+    updatedAt: new Date(nowSec * 1000).toISOString(),
+  };
+}
+
+function computeGoldieLedgerStats(ledger) {
+  const parsed = parseLedger(ledger);
+  const entries = parsed.entries;
+  let rGross = 0, r1x = 0, r2x = 0;
+  let wins1x = 0, wins2x = 0;
+  // Hitung Max DD dalam R (urut kronologis lama -> baru)
+  let eq = 0, peak = 0, maxDdR = 0;
+  const chrono = entries.slice().reverse();
+  const byEngine = {};
+  for (const e of chrono) {
+    const rg = Number(e.r_gross) || 0;
+    const r1 = Number(e.r_net_1x) || 0;
+    const r2 = Number(e.r_net_2x) || 0;
+    rGross += rg;
+    r1x += r1;
+    r2x += r2;
+    if (r1 > 0) wins1x++;
+    if (r2 > 0) wins2x++;
+    eq += r2;
+    if (eq > peak) peak = eq;
+    const dd = peak - eq;
+    if (dd > maxDdR) maxDdR = dd;
+    const ek = e.key || e.engine || 'OTHER';
+    if (!byEngine[ek]) byEngine[ek] = { count: 0, wins_2x: 0, net_r_2x: 0 };
+    byEngine[ek].count++;
+    if (r2 > 0) byEngine[ek].wins_2x++;
+    byEngine[ek].net_r_2x = round3(byEngine[ek].net_r_2x + r2);
+  }
+  const n = entries.length;
+  return {
+    settled_count: n,
+    wins_1x: wins1x,
+    wins_2x: wins2x,
+    win_rate_2x: n > 0 ? round2((wins2x / n) * 100) : 0,
+    net_r_gross: round3(rGross),
+    net_r_1x: round3(r1x),
+    net_r_2x: round3(r2x),
+    max_dd_r_2x: round3(maxDdR),
+    cost_model: { net_1x_usd: GOLD_COST_1X_USD, net_2x_usd: GOLD_COST_2X_USD },
+    by_engine: byEngine,
+  };
 }
 
 function filterClosedBars(candles, barSec, nowSec) {
@@ -227,6 +343,7 @@ function evaluateGoldieTick({ h1Candles, h4Candles, d1Candles, state, nowSec = M
       messages: [],
       blockedByG1: [],
       newSignals: [],
+      closedTrades: [],
     };
   }
 
@@ -282,6 +399,7 @@ function evaluateGoldieTick({ h1Candles, h4Candles, d1Candles, state, nowSec = M
 
   const messages = [];
   const newSignals = [];
+  const closedTrades = [];
   const blockedByG1 = [];
   const nextSlots = {
     RSI: st.slots.RSI ? { ...st.slots.RSI } : null,
@@ -294,26 +412,36 @@ function evaluateGoldieTick({ h1Candles, h4Candles, d1Candles, state, nowSec = M
     const slot = nextSlots[key];
     if (!slot) continue;
     const dir = slot.side > 0 ? 'BUY' : 'SELL';
+    const isTrailedSl = slot.trailMult > 0 && slot.initSl != null && (
+      (slot.side > 0 && slot.sl > slot.initSl + 0.01) ||
+      (slot.side < 0 && slot.sl < slot.initSl - 0.01)
+    );
 
     // 1a. Cek SL/TP tersentuh pada bar1 (konservatif SL dulu)
     if (slot.side > 0) {
       if (bar1.l <= slot.sl) {
-        messages.push(`*[GOLDIE INFO - XAU/USD]*\nBUY (${slot.name}) menyentuh batas SL virtual ${slot.sl.toFixed(2)}. Sinyal selesai.\nWaktu: ${wibClockFromSec(nowSec)} WIB`);
+        const reason = isTrailedSl ? 'TRAIL' : 'SL';
+        closedTrades.push(buildSettledEntry(slot, slot.sl, evalBarEpoch, reason));
+        messages.push(`*[GOLDIE INFO - XAU/USD]*\nBUY (${slot.name}) menyentuh batas ${reason} virtual ${slot.sl.toFixed(2)}. Sinyal selesai.\nWaktu: ${wibClockFromSec(nowSec)} WIB`);
         nextSlots[key] = null;
         continue;
       }
       if (slot.tp && bar1.h >= slot.tp) {
+        closedTrades.push(buildSettledEntry(slot, slot.tp, evalBarEpoch, 'TP'));
         messages.push(`*[GOLDIE INFO - XAU/USD]*\nBUY (${slot.name}) mencapai target TP ${slot.tp.toFixed(2)}. Sinyal selesai.\nWaktu: ${wibClockFromSec(nowSec)} WIB`);
         nextSlots[key] = null;
         continue;
       }
     } else {
       if (bar1.h >= slot.sl) {
-        messages.push(`*[GOLDIE INFO - XAU/USD]*\nSELL (${slot.name}) menyentuh batas SL virtual ${slot.sl.toFixed(2)}. Sinyal selesai.\nWaktu: ${wibClockFromSec(nowSec)} WIB`);
+        const reason = isTrailedSl ? 'TRAIL' : 'SL';
+        closedTrades.push(buildSettledEntry(slot, slot.sl, evalBarEpoch, reason));
+        messages.push(`*[GOLDIE INFO - XAU/USD]*\nSELL (${slot.name}) menyentuh batas ${reason} virtual ${slot.sl.toFixed(2)}. Sinyal selesai.\nWaktu: ${wibClockFromSec(nowSec)} WIB`);
         nextSlots[key] = null;
         continue;
       }
       if (slot.tp && bar1.l <= slot.tp) {
+        closedTrades.push(buildSettledEntry(slot, slot.tp, evalBarEpoch, 'TP'));
         messages.push(`*[GOLDIE INFO - XAU/USD]*\nSELL (${slot.name}) mencapai target TP ${slot.tp.toFixed(2)}. Sinyal selesai.\nWaktu: ${wibClockFromSec(nowSec)} WIB`);
         nextSlots[key] = null;
         continue;
@@ -322,6 +450,7 @@ function evaluateGoldieTick({ h1Candles, h4Candles, d1Candles, state, nowSec = M
 
     // 1b. Cek batas waktu tahan (Time-Exit)
     if (slot.maxHoldH > 0 && (evalBarEpoch - slot.openEpoch) >= slot.maxHoldH * 3600) {
+      closedTrades.push(buildSettledEntry(slot, entryPx, evalBarEpoch, 'TIME'));
       messages.push(`*[GOLDIE KELUAR - XAU/USD]*\n${dir} (${slot.name}) sudah ${slot.maxHoldH} jam (harga ~${entryPx.toFixed(2)}). Pertimbangkan tutup posisi.\nWaktu: ${wibClockFromSec(nowSec)} WIB`);
       nextSlots[key] = null;
       continue;
@@ -428,6 +557,7 @@ function evaluateGoldieTick({ h1Candles, h4Candles, d1Candles, state, nowSec = M
         name: c.name,
         side: c.side,
         openPx: entryPx,
+        initSl: sl,
         sl,
         tp,
         rr: c.rr,
@@ -474,6 +604,7 @@ function evaluateGoldieTick({ h1Candles, h4Candles, d1Candles, state, nowSec = M
     trend,
     rolloverSkipped,
     newSignals,
+    closedTrades,
     blockedByG1,
     messages,
     state: nextState,
@@ -482,7 +613,10 @@ function evaluateGoldieTick({ h1Candles, h4Candles, d1Candles, state, nowSec = M
 
 module.exports = {
   GOLDIE_STATE_KEY,
+  GOLDIE_LEDGER_KEY,
   GOLDIE_LOCK_KEY,
+  GOLD_COST_1X_USD,
+  GOLD_COST_2X_USD,
   DEFAULT_CFG,
   computeEma,
   computeWilderRsi,
@@ -491,5 +625,10 @@ module.exports = {
   filterClosedBars,
   parseState,
   defaultState,
+  parseLedger,
+  defaultLedger,
+  buildSettledEntry,
+  appendLedgerEntries,
+  computeGoldieLedgerStats,
   evaluateGoldieTick,
 };

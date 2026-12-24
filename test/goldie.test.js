@@ -104,3 +104,42 @@ test('evaluateGoldieTick: Guard G1 memblokir SELL saat terjadi break 24j pada 6 
   assert.equal(res.newSignals.length, 0);
   assert.ok(res.blockedByG1.some(b => b.engine === 'RSI2 Turn' && b.dir === 'SELL'));
 });
+
+test('ledger Goldie: menghitung Net 1x/2x, dedup ID, dan statistik portfolio', () => {
+  const slot = {
+    key: 'RSI', name: 'RSI2 Turn', side: -1, openPx: 3600, initSl: 3625, sl: 3625,
+    tp: 3550, slDist: 25, openEpoch: 1798000000,
+  };
+  const winEntry = goldie.buildSettledEntry(slot, 3550, 1798014400, 'TP');
+  assert.equal(winEntry.r_gross, 2);
+  assert.equal(winEntry.r_net_1x, 1.996); // 2.0 - 0.10/25
+  assert.equal(winEntry.r_net_2x, 1.984); // 2.0 - 0.40/25
+
+  const slot2 = { ...slot, key: 'NY', name: 'NY Open 19WIB', openEpoch: 1798020000 };
+  const lossEntry = goldie.buildSettledEntry(slot2, 3625, 1798048800, 'SL');
+  assert.equal(lossEntry.r_gross, -1);
+  assert.equal(lossEntry.r_net_2x, -1.016);
+
+  let ledger = goldie.appendLedgerEntries(null, [winEntry, lossEntry]);
+  // Dedup jika masuk ulang
+  ledger = goldie.appendLedgerEntries(ledger, [winEntry]);
+  assert.equal(ledger.entries.length, 2);
+
+  const stats = goldie.computeGoldieLedgerStats(ledger);
+  assert.equal(stats.settled_count, 2);
+  assert.equal(stats.wins_2x, 1);
+  assert.equal(stats.win_rate_2x, 50);
+  assert.equal(stats.net_r_2x, 0.968);
+  assert.equal(stats.max_dd_r_2x, 1.016);
+});
+
+test('isolasi UI Goldie: Mesin 3 ada di dev-auto-entry.html, nol di index.html', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const devHtml = fs.readFileSync(path.join(__dirname, '..', 'dev-auto-entry.html'), 'utf8');
+  const pubHtml = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  assert.ok(devHtml.includes('id="aatasGoldieSummary"'));
+  assert.ok(devHtml.includes('/api/admin?action=goldie_tick&op=status'));
+  assert.ok(devHtml.includes('Goldie (v3.1 XAU)'));
+  assert.equal(pubHtml.includes('goldie_tick'), false);
+});

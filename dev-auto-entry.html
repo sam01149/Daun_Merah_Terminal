@@ -380,7 +380,7 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
       <img src="icon.svg" alt="" width="40" height="40">
       <div><div class="eyebrow">Daun Merah / AATAS</div>
       <h1>Auto Entry Trader</h1>
-      <div class="sub">Uji maju deterministik: Kain (E2 V2) &amp; Habel (AJ)</div></div>
+      <div class="sub">Uji maju deterministik: Kain (E2 V2), Habel (AJ) &amp; Goldie (v3.1 XAU)</div></div>
     </div>
     <div class="secret-status">
       <button class="themebtn" id="btnThemeToggle" title="Ganti tema terang/gelap">
@@ -408,17 +408,18 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
   <div class="pane active" id="pane-dash" role="tabpanel" aria-labelledby="tab-dash">
     <p class="card" id="dashboardMode" role="status" hidden></p>
     <div class="quicknav">
-      <a href="#card-aatas-det">Ringkasan Dua Mesin</a>
+      <a href="#card-aatas-det">Ringkasan Tiga Mesin</a>
       <a href="#aatasDetSummary">Kain (E2 V2)</a>
       <a href="#aatasAjSummary">Habel (AJ)</a>
+      <a href="#aatasGoldieSummary">Goldie (v3.1 XAU)</a>
     </div>
 
     <div class="card" id="card-aatas-det">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-        <h2>AATAS Deterministik — Uji Maju Dua Mesin</h2>
+        <h2>AATAS Deterministik — Uji Maju Tiga Mesin</h2>
         <button id="btnRefreshDet" type="button">Muat Ulang</button>
       </div>
-      <details class="section-note"><summary>Penjelasan dan batas bukti</summary><p class="hint">Panel terpisah dalam mode PAPER_ONLY (nol biaya AI, nol uang riil, terisolasi dari setup_log_auto:v1). Kain (E2_20_60_V2, aktif): Reversal FX 20d/60d + Carry Yield 2Y + Momentum Yield 2Y 60d dengan selisih skor minimal 2,0, simulasi Senin 00.00 UTC - Jumat 20.00 UTC, evaluasi gerbang broker 100 hasil (CI95 biaya 2x positif dan DSR minimal 0,95). Habel (PLAN_AJ_QUIET_V1, selektif): screening makro 7-mode saat pekan tenang Forex Factory + tren H4 + Wilder ATR14 + jaga berita +-60 menit, SL 1 ATR / TP 1,5 ATR / batas tutup 15:55 NY hari kerja berikutnya. Keduanya berjalan paralel dan independen.</p></details>
+      <details class="section-note"><summary>Penjelasan dan batas bukti</summary><p class="hint">Panel terpisah dalam mode PAPER_ONLY / SIGNAL_ONLY (nol biaya AI, nol uang riil, terisolasi dari setup_log_auto:v1). Kain (E2_20_60_V2, aktif): Reversal FX 20d/60d + Carry Yield 2Y + Momentum Yield 2Y 60d dengan selisih skor minimal 2,0, simulasi Senin 00.00 UTC - Jumat 20.00 UTC. Habel (PLAN_AJ_QUIET_V1, selektif): screening makro 7-mode saat pekan tenang Forex Factory + tren H4 + Wilder ATR14. Goldie (v3.1 XAU/USD, aktif 24/5): Tri-Engine H1 OnNewBar (RSI2 Turn + EMA20 Pullback Trail + NY Open 19WIB) + Guard G1 Anti-BOS 24j pada spot XAU/USD (Deriv), biaya Net 1x $0,10/oz dan Net 2x $0,40/oz. Ketiganya berjalan paralel dan independen.</p></details>
       <div id="aatasDualOverview" class="grid" style="margin-bottom:12px;"></div>
       <h3 class="subhead" style="margin-top:4px;">Mesin 1 — Kain (E2 V2) (Aktif)</h3>
       <div id="aatasDetSummary" class="grid"><div class="empty">Belum dimuat — klik Muat Ulang.</div></div>
@@ -430,6 +431,10 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
       <div id="aatasAjActive" style="margin-top:12px;"></div>
       <div id="aatasAjScreen" style="margin-top:12px;"></div>
       <div id="aatasAjHistory" style="margin-top:12px;"></div>
+      <h3 class="subhead" style="margin-top:18px;border-top:1px solid var(--border);padding-top:14px;">Mesin 3 — Goldie (v3.1 XAU/USD) (Aktif 24/5 / Signal-Only)</h3>
+      <div id="aatasGoldieSummary" class="grid"><div class="empty">Belum dimuat — klik Muat Ulang.</div></div>
+      <div id="aatasGoldieActive" style="margin-top:12px;"></div>
+      <div id="aatasGoldieHistory" style="margin-top:12px;"></div>
     </div>
 
     <div id="legacyAatasCards" hidden>
@@ -1571,7 +1576,7 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
     }
   }
 
-  function renderAatasDualOverview(detJson, ajJson){
+  function renderAatasDualOverview(detJson, ajJson, goldieJson){
     const ovEl = document.getElementById('aatasDualOverview');
     if (!ovEl) return;
     const fmtR = (v) => (v == null ? '-' : `${Number(v) >= 0 ? '+' : ''}${Number(v).toFixed(2)}R`);
@@ -1581,12 +1586,90 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
     const ajSt = (ajJson && ajJson.ok && ajJson.stats) ? ajJson.stats : null;
     const ajR = ajSt ? ajSt.net_r_2x : null;
     const ajAct = ajJson && Array.isArray(ajJson.active_signals) ? ajJson.active_signals.length : 0;
+    const gSt = (goldieJson && goldieJson.ok && goldieJson.stats) ? goldieJson.stats : null;
+    const gR = gSt ? gSt.net_r_2x : null;
+    const gAct = goldieJson && Array.isArray(goldieJson.active_signals) ? goldieJson.active_signals.length : 0;
+    const totalR = (Number(detR) || 0) + (Number(ajR) || 0) + (Number(gR) || 0);
+    const totalAct = detAct + ajAct + gAct;
+    const totalSettled = (detSt?.settled_count || 0) + (ajSt?.settled_count || 0) + (gSt?.settled_count || 0);
     ovEl.innerHTML = [
       statBlock('Kain (E2 V2)', detJson?.ok ? `${detJson.enabled ? 'Aktif' : 'Nonaktif'} · ${detSt?.settled_count || 0}/${detSt?.target_n || 100}` : 'Gagal muat', detJson?.ok && detJson.enabled ? 'green' : ''),
-      statBlock('Kain (E2 V2) Net 2x / Aktif', `${fmtR(detR)} / ${detAct} sinyal`, (detR || 0) > 0 ? 'green' : (detR || 0) < 0 ? 'red' : ''),
+      statBlock('Kain Net 2x / Aktif', `${fmtR(detR)} / ${detAct} sinyal`, (detR || 0) > 0 ? 'green' : (detR || 0) < 0 ? 'red' : ''),
       statBlock('Habel (AJ)', ajJson?.ok ? `${ajJson.enabled ? 'Aktif' : 'Nonaktif'} · ${ajSt?.settled_count || 0} selesai` : 'Gagal muat', ajJson?.ok && ajJson.enabled ? 'green' : ''),
-      statBlock('Habel (AJ) Net 2x / Aktif', `${fmtR(ajR)} / ${ajAct} sinyal`, (ajR || 0) > 0 ? 'green' : (ajR || 0) < 0 ? 'red' : ''),
+      statBlock('Habel Net 2x / Aktif', `${fmtR(ajR)} / ${ajAct} sinyal`, (ajR || 0) > 0 ? 'green' : (ajR || 0) < 0 ? 'red' : ''),
+      statBlock('Goldie (v3.1 XAU)', goldieJson?.ok ? `${goldieJson.enabled ? 'Aktif' : 'Nonaktif'} · ${gSt?.settled_count || 0} selesai` : 'Gagal muat', goldieJson?.ok && goldieJson.enabled ? 'green' : ''),
+      statBlock('Goldie Net 2x / Aktif', `${fmtR(gR)} / ${gAct} sinyal`, (gR || 0) > 0 ? 'green' : (gR || 0) < 0 ? 'red' : ''),
+      statBlock('Gabungan 3 Mesin', `${fmtR(totalR)} · ${totalSettled} selesai / ${totalAct} aktif`, totalR > 0 ? 'green' : totalR < 0 ? 'red' : ''),
     ].join('');
+  }
+
+  function renderAatasGoldiePanel(json, errMsg, status){
+    const sumEl = document.getElementById('aatasGoldieSummary');
+    const actEl = document.getElementById('aatasGoldieActive');
+    const histEl = document.getElementById('aatasGoldieHistory');
+    if (!sumEl) return;
+    if (errMsg || status !== 200 || !json || !json.ok) {
+      const msg = status === 401
+        ? 'Kunci akses administrator tidak valid.'
+        : `Gagal memuat status Goldie (${errMsg || (json && json.error) || 'HTTP ' + status}).`;
+      sumEl.innerHTML = `<div class="empty">${esc(msg)}</div>`;
+      actEl.innerHTML = '';
+      histEl.innerHTML = '';
+      return;
+    }
+
+    const fmtR = (v) => (v == null ? '-' : `${Number(v) >= 0 ? '+' : ''}${Number(v).toFixed(3)}R`);
+    const st = json.stats || {};
+    const ls = json.last_summary || null;
+    const tr = ls && ls.trend ? `D1 ${ls.trend.d1} | H4 ${ls.trend.h4} | H1 ${ls.trend.h1}` : 'Menunggu tick H1 pertama';
+    const winRate = st.settled_count > 0 ? `${st.win_rate_2x ?? Math.round((st.wins_2x / st.settled_count) * 100)}%` : '-';
+    const pxAtr = ls ? `${ls.entryPx ?? '-'} / ATR $${ls.atr14 ?? '-'}` : '-';
+    const updTxt = json.updated_at ? fmtTs(json.updated_at) : '-';
+
+    sumEl.innerHTML = [
+      statBlock('Mode & Guard', `${json.mode || 'SIGNAL_ONLY'} / ${json.guard || 'G1 Anti-BOS 24j'}`, 'green'),
+      statBlock('Tren XAU/USD Terakhir', tr, ls?.trend?.d1 === 'NAIK' && ls?.trend?.h4 === 'NAIK' ? 'green' : (ls?.trend?.d1 === 'TURUN' && ls?.trend?.h4 === 'TURUN' ? 'red' : '')),
+      statBlock('Harga / ATR14 H1', `${pxAtr} (${updTxt})`),
+      statBlock('Transaksi Selesai', `${st.settled_count || 0} (Win 2x: ${winRate})`),
+      statBlock('Net R (1x / 2x)', `${fmtR(st.net_r_1x)} / ${fmtR(st.net_r_2x)}`, (st.net_r_2x || 0) > 0 ? 'green' : (st.net_r_2x || 0) < 0 ? 'red' : ''),
+    ].join('');
+
+    const active = Array.isArray(json.active_signals) ? json.active_signals : [];
+    if (!active.length) {
+      actEl.innerHTML = '<div class="empty">Belum ada sinyal aktif Goldie (v3.1 XAU) saat ini — memantau setiap pergantian jam H1.</div>';
+    } else {
+      actEl.innerHTML = '<h3 class="subhead">Sinyal Aktif Goldie (v3.1 XAU)</h3>' + active.map((s) => {
+        const oneR = s.dir > 0 ? (Number(s.open_px) + Number(s.sl_dist)).toFixed(2) : (Number(s.open_px) - Number(s.sl_dist)).toFixed(2);
+        return `<div class="grid" style="margin-bottom:8px;">
+          ${statBlock('Mesin & Arah', `${s.action} XAU/USD (${s.engine})`, s.dir > 0 ? 'green' : 'red')}
+          ${statBlock('Harga Masuk', `${s.open_px ?? '-'}`)}
+          ${statBlock('SL / Jarak', `${s.sl ?? '-'} ($${s.sl_dist ?? '-'})`)}
+          ${statBlock('Target / 1:1', s.tp ? `TP ${s.tp} (1:1 di ${oneR})` : `${s.exit_plan || '-'} (1:1 di ${oneR})`)}
+          ${statBlock('Mulai (WIB)', s.open_utc ? fmtTs(s.open_utc) : '-')}
+        </div>`;
+      }).join('');
+    }
+
+    const entries = Array.isArray(json.entries) ? json.entries : [];
+    if (!entries.length) {
+      histEl.innerHTML = '<div class="empty">Ledger Goldie (v3.1 XAU) masih kosong — tercatat otomatis begitu sinyal selesai (TP/SL/Trail/Waktu).</div>';
+    } else {
+      const rows = entries.map((e) => {
+        return `<tr>
+          <td>${esc(e.close_utc ? fmtTs(e.close_utc) : '-')}</td>
+          <td>${esc(e.engine || '-')}</td>
+          <td>${esc(e.action)} XAU/USD</td>
+          <td>${esc(`${e.entry_px} -> ${e.exit_px}`)}</td>
+          <td>${esc(`$${e.sl_dist ?? '-'}`)}</td>
+          <td>${esc(fmtR(e.r_gross))}</td>
+          <td>${esc(fmtR(e.r_net_1x))}</td>
+          <td>${esc(fmtR(e.r_net_2x))}</td>
+          <td>${esc(e.exit_reason || '-')}</td>
+        </tr>`;
+      }).join('');
+      histEl.innerHTML = `<h3 class="subhead">Riwayat Transaksi Goldie (v3.1 XAU) (${entries.length})</h3>
+        <div style="overflow-x:auto"><table><thead><tr><th>Tutup (WIB)</th><th>Mesin</th><th>Posisi</th><th>Masuk -&gt; Keluar</th><th>Jarak SL</th><th>Gross</th><th>Net 1x</th><th>Net 2x</th><th>Alasan</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    }
   }
 
   function renderAatasAjPanel(json, errMsg, status){
@@ -1684,6 +1767,7 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
 
   let lastDetJson = null;
   let lastAjJson = null;
+  let lastGoldieJson = null;
 
   async function loadAatasDet(){
     const secret = getSecret();
@@ -1711,17 +1795,20 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
       }
     };
 
-    const [detRes, ajRes] = await Promise.all([
+    const [detRes, ajRes, goldieRes] = await Promise.all([
       fetchStatus('/api/admin?action=aatas_det&op=status'),
       fetchStatus('/api/admin?action=aatas_aj&op=status'),
+      fetchStatus('/api/admin?action=goldie_tick&op=status'),
     ]);
     if (getSecret() !== secret) return;
 
     const { status, json, errMsg } = detRes;
     lastDetJson = json || null;
     lastAjJson = ajRes.json || null;
-    renderAatasDualOverview(json, ajRes.json);
+    lastGoldieJson = goldieRes.json || null;
+    renderAatasDualOverview(json, ajRes.json, goldieRes.json);
     renderAatasAjPanel(ajRes.json, ajRes.errMsg, ajRes.status);
+    renderAatasGoldiePanel(goldieRes.json, goldieRes.errMsg, goldieRes.status);
     if (errMsg || status !== 200 || !json || !json.ok) {
       const msg = status === 401
         ? 'Kunci akses administrator tidak valid.'
@@ -2177,6 +2264,29 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
         filled_t: entryTs ? Math.round(entryTs / 1000) : null,
         horizon_text: s.expiry_utc ? `s.d. ${fmtTs(s.expiry_utc)}` : '-',
         extra_meta: `ATR14: ${s.atr14 ?? '-'}`,
+      });
+    }
+    const goldieActive = lastGoldieJson && Array.isArray(lastGoldieJson.active_signals) ? lastGoldieJson.active_signals : [];
+    for (const s of goldieActive) {
+      if (!s) continue;
+      const entryTs = s.open_utc ? Date.parse(s.open_utc) : null;
+      out.push({
+        symbol: 'GC=F',
+        label: 'XAU/USD',
+        engineLabel: `Goldie (${s.engine || 'v3.1'})`,
+        status: 'open',
+        bias: s.dir > 0 ? 'bullish' : 'bearish',
+        dir: s.dir > 0 ? 1 : -1,
+        action: s.action || (s.dir > 0 ? 'BUY' : 'SELL'),
+        entry_zone: s.open_px,
+        sl: s.sl ?? null,
+        tp: s.tp ?? null,
+        atr1R: Number.isFinite(Number(s.sl_dist)) ? Number(s.sl_dist) : null,
+        pipMul: 10,
+        ts: entryTs,
+        filled_t: entryTs ? Math.round(entryTs / 1000) : null,
+        horizon_text: s.exit_plan || '-',
+        extra_meta: `SL: $${s.sl_dist ?? '-'}`,
       });
     }
     return out;
@@ -2912,8 +3022,8 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
   async function ensureChartsBuilt(){
     const grid = document.getElementById('chartGrid');
     if (!getSecret()) { grid.innerHTML = '<div class="empty">Login dulu untuk memuat chart.</div>'; return; }
-    if (!lastDetJson && !lastAjJson) {
-      grid.innerHTML = '<div class="empty">Memuat posisi aktif Kain & Habel...</div>';
+    if (!lastDetJson && !lastAjJson && !lastGoldieJson) {
+      grid.innerHTML = '<div class="empty">Memuat posisi aktif Kain, Habel & Goldie...</div>';
       await loadAatasDet().catch(() => {});
     }
     const detItems = getDetChartItems();
@@ -2928,7 +3038,7 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
       const all = ACTIVE_FILTER_PAIRS.length ? ACTIVE_FILTER_PAIRS.map(sym => ({ symbol: sym, label: symLabel(sym) })) : PAIRS;
       pairs = all.filter(p => isChartTracked(pickChartSetup(p.symbol)));
     }
-    if (!pairs.length) { grid.innerHTML = '<div class="empty">Tidak ada posisi open/aktif di Kain (E2 V2) maupun Habel (AJ) pekan ini.</div>'; chartsBuilt = true; return; }
+    if (!pairs.length) { grid.innerHTML = '<div class="empty">Tidak ada posisi open/aktif di Kain (E2 V2), Habel (AJ), maupun Goldie (v3.1 XAU) saat ini.</div>'; chartsBuilt = true; return; }
     grid.innerHTML = pairs.map(buildChartCard).join('');
     grid.querySelectorAll('.chart-tf').forEach(tfEl => {
       tfEl.addEventListener('click', e => {
