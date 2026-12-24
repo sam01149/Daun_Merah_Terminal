@@ -11,12 +11,23 @@ FORMAT   : ## Changelog Session NNN (YYYY-MM-DD) — Judul   (sesi terbaru SELAL
 Entri yang melanggar = salah tempat, wajib dipindah.
 ```
 
-> **Last updated:** 2026-12-18 (Session 530 — fix G+W di window popout, link ActionForex jadi anchor asli, teks Kategori Notifikasi)
+> **Last updated:** 2026-12-24 (Session 531 — endpoint signal-only Goldie v3.1 + Guard G1 Anti-BOS 24j untuk cron-job.org ke Telegram)
 > **Branch:** main — semua perubahan deployed ke production
 > **Working directory:** `c:\Users\sam\Documents\kerja\Daun_Merah`
 > **Struktur dokumentasi:** mulai dari [peta dokumentasi](README.md); semua file `daun_merah*.md` berada di folder ini (dipindah dari root). Referensi khusus: [daun_merah_ai.md](daun_merah_ai.md) (pemakaian AI: fitur, provider, limit, estimasi frekuensi) dan [daun_merah_vendor.md](daun_merah_vendor.md) (inventaris vendor/layanan eksternal).
 
 **Catatan riset S365:** evaluasi set lima pair AATAS menyimpulkan pair saat ini sudah cukup untuk fase asisten entry. Perluas pair hanya setelah outcome bersih per pair dan kualitas sumber harga cukup; rinciannya di `professional_llm_trader/riset.md` S365.
+
+## Changelog Session 531 (2026-12-24) — Goldie v3.1 Signal-Only XAU/USD (Vercel + cron-job.org)
+
+**Tujuan.** Menyediakan sinyal 24/5 non-intervensi (signal-only, tanpa koneksi broker) untuk sistem Tri-Engine XAU/USD H1 Goldie v3.1 melalui Vercel Hobby tanpa menyentuh jatah 12/12 function dan tanpa menambah beban kredit Railway, dipicu per jam oleh `cron-job.org` ke Telegram.
+
+**Implementasi.**
+- Modul murni `api/_goldie.js`: tiga mesin OnNewBar H1 (`RSI2 Turn`, `EMA20 Pullback + Trailing`, `NY Open 19WIB`) ditambah **Upgrade A (Guard G1 Anti-BOS 24 jam)** yang menahan sinyal berlawanan saat 6 candle H1 terakhir baru menjebol High/Low 24 jam sebelumnya (uji historis 6 tahun Exness menaikkan return `+164,6%` -> `+190,7%` dan OOS WR `47,9%` -> `49,0%`).
+- Endpoint `GET /api/admin?action=goldie_tick` di `api/admin.js` (terlindungi header `x-cron-secret`, terisolasi dari AATAS/auto-entry, otomatis skip saat pasar FX tutup akhir pekan, dedup per bar H1 di 1 key Redis `goldie:state:v1`, dan mendukung `?dry_run=1` serta `?test_notify=1`). Sumber candle menggunakan `fetchDerivCandles('GC=F', ...)` (`frxXAUUSD` spot H1/H4/D1).
+- Pengiriman notifikasi sinyal baru, saran geser trailing stop, batas waktu tahan, dan info SL/TP virtual dikirim via `_sendTelegramRaw` tanpa emoji.
+
+**Verifikasi.** Unit test `test/goldie.test.js` (4/4 hijau) dan seluruh suite `npm test` lulus; dry-run live terhadap feed Deriv `frxXAUUSD` menyelesaikan fetch H1/H4/D1 dalam ~1,4 detik dan menghasilkan status tren/ATR konsisten.
 
 ## Changelog Session 530 (2026-12-18) — Fix G+W di window popout, link ActionForex, label Kategori Notifikasi
 

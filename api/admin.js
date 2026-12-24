@@ -31,6 +31,8 @@ const { isDeepSeekDisabled, getDeepSeekApiKey, getDeepSeekUrl, isRelinkActive, r
 const { requireAppKey, safeEqual } = require('./_app_key');
 // PLAN AJ: alert harga manual tab Teknikal (numpang endpoint, slot function penuh).
 const priceAlerts = require('./_price_alerts');
+// Goldie v3.1 Signal-Only XAU/USD H1 (numpang endpoint, slot function penuh).
+const goldie = require('./_goldie');
 const { fetchYahooOhlcv1h, fetchFallbackCandles, shouldSendYahooAlert, mapYahooSymbolToDeriv, mapYahooSymbolToTwelveData, fetchDerivCandles, mergeVolumeByTimestamp } = require('./_ohlcv_fetch');
 const { CURRENCIES, buildSmartBiasRows, buildPanelTone } = require('./_smart_bias');
 const {loadMacroConditions}=require('./_macro_conditions_store');
@@ -193,6 +195,7 @@ module.exports = async function handler(req, res) {
   if (action === 'polymarket')         return polymarketHandler(req, res);
   if (action === 'push_subscribe_dev') return pushSubscribeDevHandler(req, res);
   if (action === 'price_alerts')       return priceAlertsHandler(req, res);
+  if (action === 'goldie_tick')        return goldieTickHandler(req, res, isCron);
   if (action === 'setup_log_archive')  return setupLogArchiveHandler(req, res);
   if (action === 'aatas_det')          return handleAatasDet(req, res, { isCron, redisCmd });
   if (action === 'aatas_aj')           return handleAatasAj(req, res, { isCron, redisCmd });
@@ -10471,5 +10474,98 @@ async function priceAlertsHandler(req, res) {
     return res.status(405).json({ error: 'GET, POST, atau DELETE' });
   } catch (e) {
     return res.status(500).json({ error: e.message });
+  }
+}
+
+// ── Goldie v3.1 Signal-Only XAU/USD (GET ?action=goldie_tick) ───────────────
+// Dipicu tiap jam (menit :01) oleh cron-job.org dengan header x-cron-secret.
+// 100% signal-only (tanpa koneksi broker), terisolasi dari AATAS/auto-entry,
+// dan langsung skip saat pasar FX/XAU akhir pekan tutup (nol call Deriv/Redis).
+async function goldieTickHandler(req, res, isCron) {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!isCron) {
+    return res.status(401).json({ error: 'Unauthorized — x-cron-secret header required' });
+  }
+
+  const nowDate = new Date();
+  const nowSec = Math.floor(nowDate.getTime() / 1000);
+  const dryRun = req.query.dry_run === '1';
+  const testNotify = req.query.test_notify === '1';
+
+  if (testNotify) {
+    const wib = new Date((nowSec + 7 * 3600) * 1000).toISOString().slice(11, 16);
+    await _sendTelegramRaw(
+      `*[GOLDIE v3.1 TEST - XAU/USD]*\nKoneksi cron-job.org ke Vercel dan Telegram aktif.\nWaktu: ${wib} WIB`,
+      { logPrefix: 'goldie' }
+    );
+    return res.status(200).json({ ok: true, mode: 'test_notify', sent: true });
+  }
+
+  if (!dryRun && !marketHours.isFxMarketOpen(nowDate)) {
+    return res.status(200).json({ ok: true, skipped: 'market_closed' });
+  }
+
+  const lockKey = goldie.GOLDIE_LOCK_KEY;
+  if (!dryRun) {
+    const gotLock = await _acquireLockWithRetry(lockKey);
+    if (!gotLock) {
+      return res.status(200).json({ ok: true, skipped: 'lock_busy' });
+    }
+  }
+
+  try {
+    const [rawState, h1Candles, h4Candles, d1Candles] = await Promise.all([
+      redisCmd('GET', goldie.GOLDIE_STATE_KEY),
+      fetchDerivCandles('GC=F', '1h', 500),
+      fetchDerivCandles('GC=F', '4h', 450),
+      fetchDerivCandles('GC=F', '1d', 160),
+    ]);
+
+    const result = goldie.evaluateGoldieTick({
+      h1Candles,
+      h4Candles,
+      d1Candles,
+      state: dryRun ? null : rawState,
+      nowSec,
+    });
+
+    if (!result.ok) {
+      return res.status(502).json({ ok: false, error: result.error });
+    }
+
+    if (result.skipped) {
+      return res.status(200).json({
+        ok: true,
+        skipped: result.skipped,
+        evalBarUtc: new Date(result.evalBarEpoch * 1000).toISOString(),
+        activeSlots: Object.keys(result.state.slots).filter(k => Boolean(result.state.slots[k])),
+      });
+    }
+
+    if (!dryRun) {
+      await redisCmd('SET', goldie.GOLDIE_STATE_KEY, JSON.stringify(result.state));
+      for (const msg of result.messages) {
+        await _sendTelegramRaw(msg, { logPrefix: 'goldie' });
+      }
+    }
+
+    return res.status(200).json({
+      ok: true,
+      dryRun,
+      version: '3.1',
+      evalBarUtc: new Date(result.evalBarEpoch * 1000).toISOString(),
+      entryPx: result.entryPx,
+      atr14: result.atr14,
+      trend: result.trend,
+      rolloverSkipped: result.rolloverSkipped,
+      newSignals: result.newSignals.map(s => ({ engine: s.name, dir: s.side > 0 ? 'BUY' : 'SELL', openPx: s.openPx, sl: s.sl, tp: s.tp })),
+      blockedByG1: result.blockedByG1,
+      messagesSent: dryRun ? 0 : result.messages.length,
+      activeSlots: Object.keys(result.state.slots).filter(k => Boolean(result.state.slots[k])),
+    });
+  } catch (e) {
+    return res.status(500).json({ ok: false, error: e.message });
+  } finally {
+    if (!dryRun) redisCmd('DEL', lockKey).catch(() => {});
   }
 }

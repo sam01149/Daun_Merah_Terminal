@@ -1,0 +1,495 @@
+// api/_goldie.js — Goldie v3.1 (Tri-Engine H1 OnNewBar + Upgrade A G1 Anti-BOS 24j)
+// Mode: 100% SIGNAL-ONLY (tanpa auto-entry / tanpa koneksi broker).
+// Sumber data: Deriv Spot XAU/USD (frxXAUUSD) via fetchDerivCandles (H1/H4/D1).
+// State virtual & dedup per-bar disimpan di 1 key Redis (goldie:state:v1) agar
+// tidak pernah duplikat atau ter-reset, lalu notifikasi dikirim ke Telegram.
+// Underscore prefix = bukan route Vercel tersendiri (slot 12/12 Hobby penuh).
+
+const GOLDIE_STATE_KEY = 'goldie:state:v1';
+const GOLDIE_LOCK_KEY  = 'lock:goldie_tick';
+const MAX_CONCURRENT   = 3;
+
+const DEFAULT_CFG = {
+  atrPeriod: 14,
+  rsiPeriod: 2,
+  rsiThreshold: 10.0,
+  rsiSlAtrMult: 2.0,
+  rsiRr: 2.0,
+  rsiMaxHoldH: 96,
+  emaPullbackPeriod: 20,
+  emaSlAtrMult: 2.0,
+  emaTrailAtrMult: 2.5,
+  emaTrailActR: 1.0,
+  emaMaxHoldH: 72,
+  nyEntryHourUtc: 12, // 12:00 UTC = 19:00 WIB
+  nySlAtrMult: 2.0,
+  nyMaxHoldH: 8,
+  skipRollover: true,
+  enableG1Bos24: true, // Upgrade A: blokir entry melawan break High/Low 24j dalam 6j terakhir
+};
+
+// ===== INDIKATOR MURNI (PARITAS MT5 iMA / iRSI / iATR) =====
+
+function computeEma(closes, period) {
+  const n = closes.length;
+  const out = new Array(n).fill(NaN);
+  if (n < period || period <= 0) return out;
+  let sum = 0;
+  for (let i = 0; i < period; i++) sum += closes[i];
+  let prev = sum / period;
+  out[period - 1] = prev;
+  const alpha = 2 / (period + 1);
+  for (let i = period; i < n; i++) {
+    prev = closes[i] * alpha + prev * (1 - alpha);
+    out[i] = prev;
+  }
+  return out;
+}
+
+function computeWilderRsi(closes, period = 2) {
+  const n = closes.length;
+  const out = new Array(n).fill(NaN);
+  if (n <= period) return out;
+  let avgGain = 0;
+  let avgLoss = 0;
+  for (let i = 1; i <= period; i++) {
+    const d = closes[i] - closes[i - 1];
+    if (d > 0) avgGain += d;
+    else avgLoss -= d;
+  }
+  avgGain /= period;
+  avgLoss /= period;
+  out[period] = avgLoss === 0 ? (avgGain === 0 ? 50 : 100) : 100 - 100 / (1 + avgGain / avgLoss);
+  for (let i = period + 1; i < n; i++) {
+    const d = closes[i] - closes[i - 1];
+    const g = d > 0 ? d : 0;
+    const l = d < 0 ? -d : 0;
+    avgGain = (avgGain * (period - 1) + g) / period;
+    avgLoss = (avgLoss * (period - 1) + l) / period;
+    out[i] = avgLoss === 0 ? (avgGain === 0 ? 50 : 100) : 100 - 100 / (1 + avgGain / avgLoss);
+  }
+  return out;
+}
+
+function computeWilderAtr(candles, period = 14) {
+  const n = candles.length;
+  const out = new Array(n).fill(NaN);
+  if (n <= period) return out;
+  const tr = new Array(n).fill(0);
+  tr[0] = candles[0].h - candles[0].l;
+  for (let i = 1; i < n; i++) {
+    const hl = candles[i].h - candles[i].l;
+    const hc = Math.abs(candles[i].h - candles[i - 1].c);
+    const lc = Math.abs(candles[i].l - candles[i - 1].c);
+    tr[i] = Math.max(hl, hc, lc);
+  }
+  let sum = 0;
+  for (let i = 1; i <= period; i++) sum += tr[i];
+  let prev = sum / period;
+  out[period] = prev;
+  for (let i = period + 1; i < n; i++) {
+    prev = (prev * (period - 1) + tr[i]) / period;
+    out[i] = prev;
+  }
+  return out;
+}
+
+// ===== HELPER WAKTU & FORMAT TELEGRAM (TANPA EMOJI, AMAN MARKDOWN) =====
+
+function wibClockFromSec(epochSec) {
+  const d = new Date((epochSec + 7 * 3600) * 1000);
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function utcDayKey(epochSec) {
+  const d = new Date(epochSec * 1000);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+}
+
+function round2(v) {
+  return Math.round(Number(v) * 100) / 100;
+}
+
+function filterClosedBars(candles, barSec, nowSec) {
+  if (!Array.isArray(candles)) return [];
+  // Candle dianggap sudah tutup penuh jika t + barSec <= nowSec + 5 (toleransi 5 detik clock skew)
+  return candles.filter(c => c && Number.isFinite(c.t) && (c.t + barSec) <= (nowSec + 5));
+}
+
+function defaultState() {
+  return {
+    version: '3.1',
+    lastEvaluatedH1: 0,
+    lastNyDayUtc: '',
+    slots: { RSI: null, EMA: null, NY: null },
+    lastSummary: null,
+    updatedAt: null,
+  };
+}
+
+function parseState(raw) {
+  if (!raw) return defaultState();
+  try {
+    const p = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!p || typeof p !== 'object') return defaultState();
+    return {
+      version: '3.1',
+      lastEvaluatedH1: Number(p.lastEvaluatedH1) || 0,
+      lastNyDayUtc: String(p.lastNyDayUtc || ''),
+      slots: {
+        RSI: p.slots && p.slots.RSI ? p.slots.RSI : null,
+        EMA: p.slots && p.slots.EMA ? p.slots.EMA : null,
+        NY:  p.slots && p.slots.NY  ? p.slots.NY  : null,
+      },
+      lastSummary: p.lastSummary || null,
+      updatedAt: p.updatedAt || null,
+    };
+  } catch (_) {
+    return defaultState();
+  }
+}
+
+// ===== GUARD G1: ANTI-JEBOL 24 JAM (UPGRADE A) =====
+// Memblokir SELL jika 6 candle H1 terakhir baru menjebol High tertinggi 24 jam sebelumnya.
+// Memblokir BUY jika 6 candle H1 terakhir baru menjebol Low terendah 24 jam sebelumnya.
+function checkG1Bos24(closedH1, side) {
+  const n = closedH1.length;
+  if (n < 30) return { pass: true, reason: 'insufficient_bars' };
+  let hi6 = -Infinity, lo6 = Infinity;
+  for (let i = n - 6; i < n; i++) {
+    if (closedH1[i].h > hi6) hi6 = closedH1[i].h;
+    if (closedH1[i].l < lo6) lo6 = closedH1[i].l;
+  }
+  let hi24 = -Infinity, lo24 = Infinity;
+  for (let i = n - 30; i < n - 6; i++) {
+    if (closedH1[i].h > hi24) hi24 = closedH1[i].h;
+    if (closedH1[i].l < lo24) lo24 = closedH1[i].l;
+  }
+  if (side === -1 && hi6 > hi24) {
+    return { pass: false, reason: `BOS24 naik (${hi6.toFixed(2)} > ${hi24.toFixed(2)})` };
+  }
+  if (side === 1 && lo6 < lo24) {
+    return { pass: false, reason: `BOS24 turun (${lo6.toFixed(2)} < ${lo24.toFixed(2)})` };
+  }
+  return { pass: true, reason: 'ok' };
+}
+
+function formatSignalTelegram(sig, trend, nowSec) {
+  const dir = sig.side > 0 ? 'BUY' : 'SELL';
+  const slPips = Math.round(sig.slDist * 10);
+  const oneR = sig.side > 0 ? round2(sig.openPx + sig.slDist) : round2(sig.openPx - sig.slDist);
+  const targetLine = sig.tp
+    ? `${sig.tp.toFixed(2)} (RR 1:${sig.rr.toFixed(1)} | 1:1 di ${oneR.toFixed(2)})`
+    : `${sig.exitPlan} (1:1 di ${oneR.toFixed(2)})`;
+  return [
+    '*[GOLDIE v3.1 SINYAL - XAU/USD]*',
+    `Arah: *${dir}* | Mesin: ${sig.name}`,
+    `Harga: ${sig.openPx.toFixed(2)}`,
+    `SL: ${sig.sl.toFixed(2)} ($${sig.slDist.toFixed(1)} / ${slPips} pips)`,
+    `Target: ${targetLine}`,
+    `Tren: D1 ${trend.d1} | H4 ${trend.h4} | H1 ${trend.h1}`,
+    `Guard G1 (Anti-BOS 24j): LOLOS`,
+    `Waktu: ${wibClockFromSec(nowSec)} WIB`,
+    `Catatan: Cek makro, struktur dan tembok S/R terdekat sebelum entry manual.`,
+  ].join('\n');
+}
+
+// ===== EVALUASI INTI MURNI (100% TESTABLE TANPA I/O) =====
+function evaluateGoldieTick({ h1Candles, h4Candles, d1Candles, state, nowSec = Math.floor(Date.now() / 1000), cfg = DEFAULT_CFG }) {
+  const st = parseState(state);
+  const closedH1 = filterClosedBars(h1Candles, 3600, nowSec);
+  const closedH4 = filterClosedBars(h4Candles, 14400, nowSec);
+  const closedD1 = filterClosedBars(d1Candles, 86400, nowSec);
+
+  if (closedH1.length < 210 || closedH4.length < 205 || closedD1.length < 55) {
+    return {
+      ok: false,
+      error: `Data candle kurang (H1=${closedH1.length}, H4=${closedH4.length}, D1=${closedD1.length})`,
+      state: st,
+      messages: [],
+    };
+  }
+
+  const bar1 = closedH1[closedH1.length - 1];
+  const bar2 = closedH1[closedH1.length - 2];
+  // Jam buka candle H1 yang baru dimulai setelah bar1 tutup
+  const evalBarEpoch = bar1.t + 3600;
+
+  // Dedup ketat per bar H1: jangan evaluasi ulang jam yang sama
+  if (st.lastEvaluatedH1 >= evalBarEpoch) {
+    return {
+      ok: true,
+      skipped: 'already_evaluated_bar',
+      evalBarEpoch,
+      state: st,
+      messages: [],
+      blockedByG1: [],
+      newSignals: [],
+    };
+  }
+
+  // Harga masuk acuan: open candle H1 baru jika sudah tersedia di feed, fallback ke close bar1
+  const formingH1 = h1Candles.find(c => c.t === evalBarEpoch);
+  const entryPx = formingH1 ? round2(formingH1.o) : round2(bar1.c);
+
+  const h1Closes = closedH1.map(c => c.c);
+  const h4Closes = closedH4.map(c => c.c);
+  const d1Closes = closedD1.map(c => c.c);
+
+  const e20H1Arr  = computeEma(h1Closes, cfg.emaPullbackPeriod);
+  const e50H1Arr  = computeEma(h1Closes, 50);
+  const e200H1Arr = computeEma(h1Closes, 200);
+  const rsi2Arr   = computeWilderRsi(h1Closes, cfg.rsiPeriod);
+  const atr14Arr  = computeWilderAtr(closedH1, cfg.atrPeriod);
+
+  const e50H4Arr  = computeEma(h4Closes, 50);
+  const e200H4Arr = computeEma(h4Closes, 200);
+  const e50D1Arr  = computeEma(d1Closes, 50);
+
+  const i1 = closedH1.length - 1;
+  const e20H1  = e20H1Arr[i1];
+  const e50H1  = e50H1Arr[i1];
+  const e200H1 = e200H1Arr[i1];
+  const rsi2_2 = rsi2Arr[i1 - 1];
+  const atr14  = atr14Arr[i1];
+
+  const h4i = closedH4.length - 1;
+  const e50H4  = e50H4Arr[h4i];
+  const e200H4 = e200H4Arr[h4i];
+
+  const d1i = closedD1.length - 1;
+  const d1Close1 = closedD1[d1i].c;
+  const e50D1    = e50D1Arr[d1i];
+
+  if (![e20H1, e50H1, e200H1, rsi2_2, atr14, e50H4, e200H4, e50D1].every(Number.isFinite) || atr14 <= 0) {
+    return { ok: false, error: 'Indikator belum valid (NaN/0)', state: st, messages: [] };
+  }
+
+  const d1Up = d1Close1 > e50D1;
+  const d1Dn = d1Close1 < e50D1;
+  const h4Up = e50H4 > e200H4;
+  const h4Dn = e50H4 < e200H4;
+  const h1Up = e50H1 > e200H1;
+  const h1Dn = e50H1 < e200H1;
+
+  const trend = {
+    d1: d1Up ? 'NAIK' : (d1Dn ? 'TURUN' : 'NETRAL'),
+    h4: h4Up ? 'NAIK' : (h4Dn ? 'TURUN' : 'NETRAL'),
+    h1: h1Up ? 'NAIK' : (h1Dn ? 'TURUN' : 'NETRAL'),
+  };
+
+  const messages = [];
+  const newSignals = [];
+  const blockedByG1 = [];
+  const nextSlots = {
+    RSI: st.slots.RSI ? { ...st.slots.RSI } : null,
+    EMA: st.slots.EMA ? { ...st.slots.EMA } : null,
+    NY:  st.slots.NY  ? { ...st.slots.NY  } : null,
+  };
+
+  // 1. Update pelacak sinyal virtual menggunakan bar1 yang baru saja tutup
+  for (const key of ['RSI', 'EMA', 'NY']) {
+    const slot = nextSlots[key];
+    if (!slot) continue;
+    const dir = slot.side > 0 ? 'BUY' : 'SELL';
+
+    // 1a. Cek SL/TP tersentuh pada bar1 (konservatif SL dulu)
+    if (slot.side > 0) {
+      if (bar1.l <= slot.sl) {
+        messages.push(`*[GOLDIE INFO - XAU/USD]*\nBUY (${slot.name}) menyentuh batas SL virtual ${slot.sl.toFixed(2)}. Sinyal selesai.\nWaktu: ${wibClockFromSec(nowSec)} WIB`);
+        nextSlots[key] = null;
+        continue;
+      }
+      if (slot.tp && bar1.h >= slot.tp) {
+        messages.push(`*[GOLDIE INFO - XAU/USD]*\nBUY (${slot.name}) mencapai target TP ${slot.tp.toFixed(2)}. Sinyal selesai.\nWaktu: ${wibClockFromSec(nowSec)} WIB`);
+        nextSlots[key] = null;
+        continue;
+      }
+    } else {
+      if (bar1.h >= slot.sl) {
+        messages.push(`*[GOLDIE INFO - XAU/USD]*\nSELL (${slot.name}) menyentuh batas SL virtual ${slot.sl.toFixed(2)}. Sinyal selesai.\nWaktu: ${wibClockFromSec(nowSec)} WIB`);
+        nextSlots[key] = null;
+        continue;
+      }
+      if (slot.tp && bar1.l <= slot.tp) {
+        messages.push(`*[GOLDIE INFO - XAU/USD]*\nSELL (${slot.name}) mencapai target TP ${slot.tp.toFixed(2)}. Sinyal selesai.\nWaktu: ${wibClockFromSec(nowSec)} WIB`);
+        nextSlots[key] = null;
+        continue;
+      }
+    }
+
+    // 1b. Cek batas waktu tahan (Time-Exit)
+    if (slot.maxHoldH > 0 && (evalBarEpoch - slot.openEpoch) >= slot.maxHoldH * 3600) {
+      messages.push(`*[GOLDIE KELUAR - XAU/USD]*\n${dir} (${slot.name}) sudah ${slot.maxHoldH} jam (harga ~${entryPx.toFixed(2)}). Pertimbangkan tutup posisi.\nWaktu: ${wibClockFromSec(nowSec)} WIB`);
+      nextSlots[key] = null;
+      continue;
+    }
+
+    // 1c. Update Trailing Stop virtual (Mesin EMA20)
+    if (slot.trailMult > 0) {
+      const trailDist = Math.max(slot.trailMult * atr14, 0.50);
+      if (slot.side > 0) {
+        if (bar1.h > slot.peakPx) slot.peakPx = round2(bar1.h);
+        if ((slot.peakPx - slot.openPx) >= slot.trailActR * slot.slDist) {
+          const newSl = round2(slot.peakPx - trailDist);
+          if (newSl > slot.sl + 0.50) {
+            slot.sl = newSl;
+            messages.push(`*[GOLDIE TRAIL - XAU/USD]*\nBUY (${slot.name}) saran geser SL ke ${newSl.toFixed(2)}.\nWaktu: ${wibClockFromSec(nowSec)} WIB`);
+          }
+        }
+      } else {
+        if (bar1.l < slot.peakPx) slot.peakPx = round2(bar1.l);
+        if ((slot.openPx - slot.peakPx) >= slot.trailActR * slot.slDist) {
+          const newSl = round2(slot.peakPx + trailDist);
+          if (newSl < slot.sl - 0.50) {
+            slot.sl = newSl;
+            messages.push(`*[GOLDIE TRAIL - XAU/USD]*\nSELL (${slot.name}) saran geser SL ke ${newSl.toFixed(2)}.\nWaktu: ${wibClockFromSec(nowSec)} WIB`);
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Cek jam rollover (21-22 UTC = 04:00-06:00 WIB)
+  const utcHr = new Date(evalBarEpoch * 1000).getUTCHours();
+  const rolloverSkipped = cfg.skipRollover && (utcHr === 21 || utcHr === 22);
+  let lastNyDayUtc = st.lastNyDayUtc;
+
+  const activeSlots = Object.values(nextSlots).filter(Boolean);
+  let activeCount = activeSlots.length;
+  let openDir = activeCount > 0 ? activeSlots[0].side : 0;
+
+  if (!rolloverSkipped && activeCount < MAX_CONCURRENT) {
+    const candidates = [];
+
+    // Engine 1: RSI(2) Pullback + Candle Turn
+    if (!nextSlots.RSI) {
+      let side = 0;
+      if (d1Up && h4Up && bar1.c > e200H1 && rsi2_2 <= cfg.rsiThreshold && bar1.c > bar1.o) side = 1;
+      else if (d1Dn && h4Dn && bar1.c < e200H1 && rsi2_2 >= (100 - cfg.rsiThreshold) && bar1.c < bar1.o) side = -1;
+      if (side !== 0) {
+        candidates.push({
+          key: 'RSI', name: 'RSI2 Turn', side, slMult: cfg.rsiSlAtrMult, rr: cfg.rsiRr,
+          trailMult: 0, trailActR: 1.0, maxHoldH: cfg.rsiMaxHoldH, exitPlan: `Max ${cfg.rsiMaxHoldH}j`,
+        });
+      }
+    }
+
+    // Engine 2: EMA20 Dynamic Pullback + Trailing
+    if (!nextSlots.EMA) {
+      let side = 0;
+      if (d1Up && h4Up && h1Up && bar1.l <= e20H1 && bar1.c > e20H1 && bar1.c > bar1.o) side = 1;
+      else if (d1Dn && h4Dn && h1Dn && bar1.h >= e20H1 && bar1.c < e20H1 && bar1.c < bar1.o) side = -1;
+      if (side !== 0) {
+        candidates.push({
+          key: 'EMA', name: 'EMA20 Pullback', side, slMult: cfg.emaSlAtrMult, rr: 0,
+          trailMult: cfg.emaTrailAtrMult, trailActR: cfg.emaTrailActR, maxHoldH: cfg.emaMaxHoldH,
+          exitPlan: `Trail ${cfg.emaTrailAtrMult.toFixed(1)}x ATR / Max ${cfg.emaMaxHoldH}j`,
+        });
+      }
+    }
+
+    // Engine 3: NY Open Momentum (12:00 UTC = 19:00 WIB)
+    const todayKey = utcDayKey(evalBarEpoch);
+    if (!nextSlots.NY && utcHr === cfg.nyEntryHourUtc && todayKey !== lastNyDayUtc) {
+      let side = 0;
+      if (d1Up && h4Up) side = 1;
+      else if (d1Dn && h4Dn) side = -1;
+      if (side !== 0) {
+        candidates.push({
+          key: 'NY', name: 'NY Open 19WIB', side, slMult: cfg.nySlAtrMult, rr: 0,
+          trailMult: 0, trailActR: 1.0, maxHoldH: cfg.nyMaxHoldH, exitPlan: `Tahan ${cfg.nyMaxHoldH} jam`,
+          nyDayKey: todayKey,
+        });
+      }
+    }
+
+    for (const c of candidates) {
+      if (activeCount >= MAX_CONCURRENT) break;
+      if (openDir !== 0 && openDir !== c.side) continue;
+
+      // Guard G1 (Upgrade A): Anti-Jebol 24 Jam
+      if (cfg.enableG1Bos24) {
+        const g1 = checkG1Bos24(closedH1, c.side);
+        if (!g1.pass) {
+          blockedByG1.push({ engine: c.name, dir: c.side > 0 ? 'BUY' : 'SELL', reason: g1.reason });
+          continue;
+        }
+      }
+
+      const slDist = Math.max(round2(c.slMult * atr14), 0.50);
+      const sl = c.side > 0 ? round2(entryPx - slDist) : round2(entryPx + slDist);
+      const tp = c.rr > 0 ? (c.side > 0 ? round2(entryPx + slDist * c.rr) : round2(entryPx - slDist * c.rr)) : 0;
+
+      const slotObj = {
+        key: c.key,
+        name: c.name,
+        side: c.side,
+        openPx: entryPx,
+        sl,
+        tp,
+        rr: c.rr,
+        slDist,
+        peakPx: entryPx,
+        openEpoch: evalBarEpoch,
+        maxHoldH: c.maxHoldH,
+        trailMult: c.trailMult,
+        trailActR: c.trailActR,
+        exitPlan: c.exitPlan,
+      };
+      nextSlots[c.key] = slotObj;
+      if (c.nyDayKey) lastNyDayUtc = c.nyDayKey;
+      activeCount++;
+      openDir = c.side;
+      newSignals.push(slotObj);
+      messages.push(formatSignalTelegram(slotObj, trend, nowSec));
+    }
+  }
+
+  const nextState = {
+    version: '3.1',
+    lastEvaluatedH1: evalBarEpoch,
+    lastNyDayUtc,
+    slots: nextSlots,
+    lastSummary: {
+      evalBarUtc: new Date(evalBarEpoch * 1000).toISOString(),
+      entryPx,
+      atr14: round2(atr14),
+      rsi2Prev: round2(rsi2_2),
+      trend,
+      rolloverSkipped,
+      newSignals: newSignals.length,
+      blockedByG1,
+    },
+    updatedAt: new Date(nowSec * 1000).toISOString(),
+  };
+
+  return {
+    ok: true,
+    evalBarEpoch,
+    entryPx,
+    atr14: round2(atr14),
+    trend,
+    rolloverSkipped,
+    newSignals,
+    blockedByG1,
+    messages,
+    state: nextState,
+  };
+}
+
+module.exports = {
+  GOLDIE_STATE_KEY,
+  GOLDIE_LOCK_KEY,
+  DEFAULT_CFG,
+  computeEma,
+  computeWilderRsi,
+  computeWilderAtr,
+  checkG1Bos24,
+  filterClosedBars,
+  parseState,
+  defaultState,
+  evaluateGoldieTick,
+};
