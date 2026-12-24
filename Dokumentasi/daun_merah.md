@@ -11,7 +11,7 @@ FORMAT   : ## Changelog Session NNN (YYYY-MM-DD) — Judul   (sesi terbaru SELAL
 Entri yang melanggar = salah tempat, wajib dipindah.
 ```
 
-> **Last updated:** 2026-12-24 (Session 531 — integrasi Mesin 3 Goldie v3.1 + ledger Net 1x/2x ke dev-auto-entry.html dan endpoint cron-job.org)
+> **Last updated:** 2026-12-24 (Session 531 — Goldie v3.11 Tahap 1: G1 Close, replay bar terlewat, gap-through SL, swap inap, label Pra-NY 19WIB)
 > **Branch:** main — semua perubahan deployed ke production
 > **Working directory:** `c:\Users\sam\Documents\kerja\Daun_Merah`
 > **Struktur dokumentasi:** mulai dari [peta dokumentasi](README.md); semua file `daun_merah*.md` berada di folder ini (dipindah dari root). Referensi khusus: [daun_merah_ai.md](daun_merah_ai.md) (pemakaian AI: fitur, provider, limit, estimasi frekuensi) dan [daun_merah_vendor.md](daun_merah_vendor.md) (inventaris vendor/layanan eksternal).
@@ -27,8 +27,9 @@ Entri yang melanggar = salah tempat, wajib dipindah.
 - Endpoint `GET /api/admin?action=goldie_tick` di `api/admin.js` (terlindungi header `x-cron-secret`, terisolasi dari AATAS/auto-entry, otomatis skip saat pasar FX tutup akhir pekan, dedup per bar H1 di 1 key Redis `goldie:state:v1`, dan mendukung `?dry_run=1` serta `?test_notify=1`). Sumber candle menggunakan `fetchDerivCandles('GC=F', ...)` (`frxXAUUSD` spot H1/H4/D1).
 - Pengiriman notifikasi sinyal baru, saran geser trailing stop, batas waktu tahan, dan info SL/TP virtual dikirim via `_sendTelegramRaw` tanpa emoji.
 - Integrasi **Mesin 3 — Goldie (v3.1 XAU/USD)** ke `dev-auto-entry.html` (berdampingan dengan Kain E2 V2 dan Habel AJ): ledger `goldie:ledger:v1` (maks 500 entri, ditulis hanya saat sinyal selesai, biaya Net 1x `$0,10/oz` & Net 2x `$0,40/oz`), endpoint read-only `?action=goldie_tick&op=status`, kartu ringkasan gabungan 3 mesin (`aatasDualOverview`), panel status/aktif/riwayat Mesin 3 (`aatasGoldieSummary/Active/History`), serta integrasi posisi aktif XAU/USD (`GC=F`) ke tab `Chart Posisi`.
+- **Upgrade v3.11 Tahap 1 (setelah uji silang riset `254188a` pada 6 tahun Spot Exness `XAUUSD`):** Guard `G1` diubah dari wick ke **Close candle** (terkonfirmasi naik di 5/5 sumber data; Exness 6Y `+293,5R` -> `+304,3R`, DD `41,0R` -> `33,7R`, R/DD `7,16` -> `9,03`), ditambahkan **replay bar H1 terlewat (maks 6 bar)** saat cron bolong agar SL/TP/Trail/Waktu tidak luput, **gap-through SL** realistis (fill di Open saat gap melewati SL), estimasi **swap inap** (`$0,15/oz/malam` UTC di `Net 2x` + field `nights`/`swap_usd`), serta pelurusan label `12 UTC` menjadi `Pra-NY 19WIB (12UTC)`. Perubahan strategi lanjutan (hanya EMA solo / RSI2 / NY 16j) sengaja ditahan untuk evaluasi bertahap setelah sampel maju terkumpul.
 
-**Verifikasi.** Unit test `test/goldie.test.js` (6/6 hijau) dan seluruh suite `npm test` (1811/1811) lulus; dry-run live terhadap feed Deriv `frxXAUUSD` menyelesaikan fetch H1/H4/D1 dalam ~1,4 detik, serta `goldie:state:v1` terverifikasi aktif di Redis produksi dari panggilan `cron-job.org`.
+**Verifikasi.** Unit test `test/goldie.test.js` (7/7 hijau, termasuk uji G1 Close vs wick, replay cron bolong + gap-through SL, dan swap inap) dan seluruh suite `npm test` (1812/1812) lulus; `Goldie_v3_SignalOnly.mq5` v3.11 dikompilasi 0 error/0 warning.
 
 ## Changelog Session 530 (2026-12-18) — Fix G+W di window popout, link ActionForex, label Kategori Notifikasi
 

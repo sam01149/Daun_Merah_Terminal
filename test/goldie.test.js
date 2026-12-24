@@ -1,5 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const goldie = require('../api/_goldie');
 
 function makeTrendCandles(count, stepSec, startEpoch, startPrice, deltaPerBar, spreadRange = 4) {
@@ -31,28 +33,30 @@ test('computeEma, computeWilderRsi, computeWilderAtr menghasilkan nilai valid', 
   assert.ok(Number.isFinite(atr[29]) && atr[29] > 8);
 });
 
-test('G1 Anti-BOS 24j memblokir SELL saat 6 jam terakhir menjebol puncak 24 jam sebelumnya', () => {
+test('G1 Close Anti-BOS 24j: abaikan wick palsu, blokir SELL hanya saat Close menembus Close 24j', () => {
   const start = 1797900000;
-  // 24 bar awal datar di max high 3620
+  // 24 bar awal: close bergerak di rentang 3595..3605, max high 3620
   const bars = [];
   for (let i = 0; i < 24; i++) {
-    bars.push({ t: start + i * 3600, o: 3600, h: 3620, l: 3585, c: 3605 });
+    const cl = i % 2 === 0 ? 3595 : 3605;
+    bars.push({ t: start + i * 3600, o: 3600, h: 3620, l: 3585, c: cl });
   }
-  // 6 bar terakhir menjebol ke 3630
+  // 6 bar terakhir: wick spike 3630 TAPI close tetap 3602 (di dalam 3595..3605) -> G1 Close LOLOS!
   for (let i = 24; i < 30; i++) {
-    bars.push({ t: start + i * 3600, o: 3610, h: i === 28 ? 3630 : 3618, l: 3605, c: 3615 });
+    bars.push({ t: start + i * 3600, o: 3600, h: i === 28 ? 3630 : 3610, l: 3595, c: 3602 });
   }
-  const sellCheck = goldie.checkG1Bos24(bars, -1);
-  assert.equal(sellCheck.pass, false);
-  const buyCheck = goldie.checkG1Bos24(bars, 1);
-  assert.equal(buyCheck.pass, true);
+  assert.equal(goldie.checkG1Bos24(bars, -1).pass, true);
+  assert.equal(goldie.checkG1Bos24(bars, 1).pass, true);
+
+  // Jika Close benar-benar menembus 3612 > 3605 -> G1 Close MEMBLOKIR SELL, BUY tetap lolos!
+  bars[28].c = 3612;
+  assert.equal(goldie.checkG1Bos24(bars, -1).pass, false);
+  assert.equal(goldie.checkG1Bos24(bars, 1).pass, true);
 });
 
-test('evaluateGoldieTick: dedup per bar H1 mencegah duplikat dan memicu NY Open 12 UTC', () => {
-  // Buat tren turun rapi di D1, H4, H1 yang berakhir tepat sebelum 12:00 UTC (2026-12-22 12:00 UTC)
+test('evaluateGoldieTick: dedup per bar H1 mencegah duplikat dan memicu Pra-NY 12 UTC', () => {
   const evalEpoch = Math.floor(Date.UTC(2026, 11, 22, 12, 0, 0) / 1000);
   const h1 = makeTrendCandles(260, 3600, evalEpoch - 260 * 3600, 3900, -1.0, 4);
-  // Tambahkan forming bar pada evalEpoch
   h1.push({ t: evalEpoch, o: 3639.5, h: 3640, l: 3639, c: 3639.5, v: 0 });
   const h4 = makeTrendCandles(260, 14400, evalEpoch - 260 * 14400, 4200, -2.0, 8);
   const d1 = makeTrendCandles(90, 86400, evalEpoch - 90 * 86400, 4100, -4.0, 15);
@@ -62,12 +66,11 @@ test('evaluateGoldieTick: dedup per bar H1 mencegah duplikat dan memicu NY Open 
     state: null, nowSec: evalEpoch + 60,
   });
   assert.equal(res1.ok, true);
-  assert.ok(res1.newSignals.some(s => s.key === 'NY' && s.side === -1));
+  assert.ok(res1.newSignals.some(s => s.key === 'NY' && s.side === -1 && s.name.includes('Pra-NY')));
   assert.ok(res1.messages.length >= 1);
-  assert.ok(res1.messages[0].includes('GOLDIE v3.1 SINYAL'));
+  assert.ok(res1.messages[0].includes('GOLDIE v3.11 SINYAL'));
   assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(res1.messages[0]), 'Pesan Telegram dilarang berisi emoji');
 
-  // Panggilan kedua pada jam yang sama wajib skip (dedup)
   const res2 = goldie.evaluateGoldieTick({
     h1Candles: h1, h4Candles: h4, d1Candles: d1,
     state: res1.state, nowSec: evalEpoch + 180,
@@ -77,19 +80,18 @@ test('evaluateGoldieTick: dedup per bar H1 mencegah duplikat dan memicu NY Open 
   assert.equal(res2.messages.length, 0);
 });
 
-test('evaluateGoldieTick: Guard G1 memblokir SELL saat terjadi break 24j pada 6 bar terakhir', () => {
-  const evalEpoch = Math.floor(Date.UTC(2026, 11, 24, 0, 0, 0) / 1000); // 07:00 WIB
+test('evaluateGoldieTick: Guard G1 Close memblokir SELL saat terjadi break Close 24j pada 6 bar terakhir', () => {
+  const evalEpoch = Math.floor(Date.UTC(2026, 11, 24, 0, 0, 0) / 1000);
   const h1 = makeTrendCandles(260, 3600, evalEpoch - 260 * 3600, 3900, -1.0, 3);
-  // Naikkan 3 bar terakhir melewati puncak 24j sebelumnya tapi masih di bawah EMA200, lalu tutup 1 candle merah agar RSI2>=90 memicu SELL
-  const prevHigh24 = Math.max(...h1.slice(-30, -6).map(x => x.h));
+  const prevClose24 = Math.max(...h1.slice(-30, -6).map(x => x.c));
   const last = h1.length - 1;
-  h1[last - 2].c = +(prevHigh24 + 2).toFixed(2);
-  h1[last - 2].h = +(prevHigh24 + 4).toFixed(2);
+  h1[last - 2].c = +(prevClose24 + 2).toFixed(2);
+  h1[last - 2].h = +(prevClose24 + 4).toFixed(2);
   h1[last - 1].o = h1[last - 2].c;
-  h1[last - 1].c = +(prevHigh24 + 8).toFixed(2);
-  h1[last - 1].h = +(prevHigh24 + 10).toFixed(2);
+  h1[last - 1].c = +(prevClose24 + 8).toFixed(2);
+  h1[last - 1].h = +(prevClose24 + 10).toFixed(2);
   h1[last].o = h1[last - 1].c;
-  h1[last].c = +(h1[last].o - 2).toFixed(2); // candle merah -> RSI2[2] tinggi
+  h1[last].c = +(h1[last].o - 2).toFixed(2);
   h1[last].h = +(h1[last].o + 1).toFixed(2);
   h1[last].l = +(h1[last].c - 1).toFixed(2);
 
@@ -105,23 +107,74 @@ test('evaluateGoldieTick: Guard G1 memblokir SELL saat terjadi break 24j pada 6 
   assert.ok(res.blockedByG1.some(b => b.engine === 'RSI2 Turn' && b.dir === 'SELL'));
 });
 
-test('ledger Goldie: menghitung Net 1x/2x, dedup ID, dan statistik portfolio', () => {
+test('replay bar terlewat & gap-through SL: menangkap SL yang sempat tembus saat cron bolong 2 jam', () => {
+  const evalEpoch = Math.floor(Date.UTC(2026, 11, 23, 15, 0, 0) / 1000);
+  const h1 = makeTrendCandles(260, 3600, evalEpoch - 260 * 3600, 3900, -1.0, 3);
+  const h4 = makeTrendCandles(260, 14400, evalEpoch - 260 * 14400, 4200, -2.0, 8);
+  const d1 = makeTrendCandles(90, 86400, evalEpoch - 90 * 86400, 4100, -4.0, 15);
+
+  // Buat posisi SELL virtual terbuka 3 jam lalu (SL 3660), lalu 2 bar sebelum terakhir terjadi GAP naik di Open 3668!
+  const openEp = evalEpoch - 3 * 3600;
+  const gapBarIdx = h1.length - 2; // bar yang terlewat saat cron bolong
+  h1[gapBarIdx].o = 3668;
+  h1[gapBarIdx].h = 3672;
+  h1[gapBarIdx].l = 3662;
+  h1[gapBarIdx].c = 3665;
+  // Bar terakhir kembali di bawah 3660 dan hijau (tanpa replay, SL 3660 akan luput!)
+  h1[h1.length - 1].o = 3645;
+  h1[h1.length - 1].h = 3655;
+  h1[h1.length - 1].l = 3640;
+  h1[h1.length - 1].c = 3650;
+
+  const priorState = {
+    version: '3.11',
+    lastEvaluatedH1: openEp, // cron bolong 2 jam (openEp+3600 & openEp+7200)
+    lastNyDayUtc: '',
+    slots: {
+      RSI: {
+        key: 'RSI', name: 'RSI2 Turn', side: -1, openPx: 3635, initSl: 3660, sl: 3660,
+        tp: 3585, rr: 2, slDist: 25, peakPx: 3635, openEpoch: openEp, maxHoldH: 96, trailMult: 0, trailActR: 1,
+      },
+      EMA: null,
+      NY: null,
+    },
+  };
+
+  const res = goldie.evaluateGoldieTick({
+    h1Candles: h1, h4Candles: h4, d1Candles: d1,
+    state: priorState, nowSec: evalEpoch + 60,
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.replayedBars, 2);
+  assert.equal(res.closedTrades.length, 1);
+  assert.equal(res.closedTrades[0].gap_sl, true);
+  assert.equal(res.closedTrades[0].exit_px, 3668); // diisi di Open gap, bukan SL 3660!
+  assert.equal(res.state.slots.RSI, null);
+});
+
+test('ledger Goldie: menghitung Net 1x, Net 2x + swap inap, dedup ID, dan statistik portfolio', () => {
+  // Buka 22 Des 12:00 UTC, tutup 24 Des 12:00 UTC = 2 malam UTC -> swap = 2 * $0.15 = $0.30
+  const openEp = Math.floor(Date.UTC(2026, 11, 22, 12, 0, 0) / 1000);
+  const closeEp = Math.floor(Date.UTC(2026, 11, 24, 12, 0, 0) / 1000);
   const slot = {
     key: 'RSI', name: 'RSI2 Turn', side: -1, openPx: 3600, initSl: 3625, sl: 3625,
-    tp: 3550, slDist: 25, openEpoch: 1798000000,
+    tp: 3550, slDist: 25, openEpoch: openEp,
   };
-  const winEntry = goldie.buildSettledEntry(slot, 3550, 1798014400, 'TP');
+  const winEntry = goldie.buildSettledEntry(slot, 3550, closeEp, 'TP');
+  assert.equal(winEntry.nights, 2);
+  assert.equal(winEntry.swap_usd, 0.3);
   assert.equal(winEntry.r_gross, 2);
   assert.equal(winEntry.r_net_1x, 1.996); // 2.0 - 0.10/25
-  assert.equal(winEntry.r_net_2x, 1.984); // 2.0 - 0.40/25
+  assert.equal(winEntry.r_net_2x, 1.972); // 2.0 - (0.40 + 0.30)/25
 
-  const slot2 = { ...slot, key: 'NY', name: 'NY Open 19WIB', openEpoch: 1798020000 };
-  const lossEntry = goldie.buildSettledEntry(slot2, 3625, 1798048800, 'SL');
+  const slot2 = { ...slot, key: 'NY', name: 'Pra-NY 19WIB (12UTC)', openEpoch: openEp + 3600 };
+  const lossEntry = goldie.buildSettledEntry(slot2, 3625, openEp + 8 * 3600, 'SL');
+  assert.equal(lossEntry.nights, 0);
+  assert.equal(lossEntry.swap_usd, 0);
   assert.equal(lossEntry.r_gross, -1);
   assert.equal(lossEntry.r_net_2x, -1.016);
 
   let ledger = goldie.appendLedgerEntries(null, [winEntry, lossEntry]);
-  // Dedup jika masuk ulang
   ledger = goldie.appendLedgerEntries(ledger, [winEntry]);
   assert.equal(ledger.entries.length, 2);
 
@@ -129,13 +182,11 @@ test('ledger Goldie: menghitung Net 1x/2x, dedup ID, dan statistik portfolio', (
   assert.equal(stats.settled_count, 2);
   assert.equal(stats.wins_2x, 1);
   assert.equal(stats.win_rate_2x, 50);
-  assert.equal(stats.net_r_2x, 0.968);
+  assert.equal(stats.net_r_2x, 0.956);
   assert.equal(stats.max_dd_r_2x, 1.016);
 });
 
 test('isolasi UI Goldie: Mesin 3 ada di dev-auto-entry.html, nol di index.html', () => {
-  const fs = require('node:fs');
-  const path = require('node:path');
   const devHtml = fs.readFileSync(path.join(__dirname, '..', 'dev-auto-entry.html'), 'utf8');
   const pubHtml = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
   assert.ok(devHtml.includes('id="aatasGoldieSummary"'));
