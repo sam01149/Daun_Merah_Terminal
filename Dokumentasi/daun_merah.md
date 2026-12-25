@@ -11,7 +11,7 @@ FORMAT   : ## Changelog Session NNN (YYYY-MM-DD) — Judul   (sesi terbaru SELAL
 Entri yang melanggar = salah tempat, wajib dipindah.
 ```
 
-> **Last updated:** 2026-12-25 (Session 532 — Kebijakan Referensi Manual Only & Re-backtest audit Kain, Habel, Goldie)
+> **Last updated:** 2026-12-25 (Session 533 — Terapkan perbaikan audit S532: Habel paritas, Goldie V2, Kain komisi/CADJPY/shadow, _cb_rates)
 > **Branch:** main — semua perubahan deployed ke production
 > **Working directory:** `c:\Users\sam\Documents\kerja\Daun_Merah`
 > **Struktur dokumentasi:** mulai dari [peta dokumentasi](README.md); semua file `daun_merah*.md` berada di folder ini (dipindah dari root). Referensi khusus: [daun_merah_ai.md](daun_merah_ai.md) (pemakaian AI: fitur, provider, limit, estimasi frekuensi) dan [daun_merah_vendor.md](daun_merah_vendor.md) (inventaris vendor/layanan eksternal).
@@ -19,6 +19,28 @@ Entri yang melanggar = salah tempat, wajib dipindah.
 **Kebijakan Status Sistem (keputusan user 2026-12-25):** Seluruh sistem mesin sinyal (Kain `E2_20_60_V2`, Habel `PLAN_AJ_QUIET_V1`, dan Goldie `v3.11`) **masih digunakan murni sebagai referensi untuk trading manual** dan **belum boleh dipercaya untuk memegang uang riil / auto-trading otomatis**. Pengelolaan korelasi USD lintas mesin dan proporsi sizing diserahkan pada kesadaran manusia saat entry manual.
 
 **Catatan riset S365:** evaluasi set lima pair AATAS menyimpulkan pair saat ini sudah cukup untuk fase asisten entry. Perluas pair hanya setelah outcome bersih per pair dan kualitas sumber harga cukup; rinciannya di `professional_llm_trader/riset.md` S365.
+
+## Changelog Session 533 (2026-12-25) — Implementasi Perbaikan Audit & Re-backtest S532
+
+Seluruh sistem tetap murni **referensi trading manual** (bukan auto-trading uang riil). Tidak ada kode korelasi USD atau risk-parity lintas mesin.
+
+- **Habel (`api/_aatas_aj_engine.js`, `api/_aatas_aj_handler.js`):**
+  - `settleAjTrade` sekarang mematuhi paritas PLAN AJ: cek `trigger_price` (`0.05 ATR` primary `naive-730`, `0.025 ATR` 6 mode tambahan) di jendela 08:00–09:00 NY; non-primary yang tidak terpicu berstatus `CANCELLED` (`cancelled_09ny_no_trigger`), primary fallback ke harga 09:00 NY.
+  - Ditambahkan `gap-through SL` realistis (fill di Open saat gap melewati SL, flag `gap_sl`) dan estimasi swap inap (`2.0 pip/malam UTC`, field `nights`/`swap_r`, dibebankan di `r_net_2x`).
+  - Ditambahkan histori kalender Forex Factory bergulir 21 hari di Redis (`aatas_aj:ff_history:v1`) via `mergeFfHistory`, sehingga event suku bunga pekan lalu tidak hilang saat `ff_calendar_thisweek.xml` reset Senin pagi.
+- **Goldie (`api/_goldie.js`, `api/admin.js`):**
+  - Terapkan varian `V2 (C5_KEEP_RSI)`: pertahankan Guard `G1 Close` dan `RSI2 Turn` aktif, `emaOnlySolo: true` (`EMA20 Pullback` dievaluasi lebih dulu; `RSI2` dan `Pra-NY` hanya boleh masuk saat `EMA` aktif searah), `nyMaxHoldH: 16`, dan `emaTrailAtrMult: 3.0`.
+  - Ganti `redisCmd('DEL', lockKey)` di `handleGoldieTick` (`api/admin.js`) dengan Lua token-check (`EVAL`).
+  - Pesan Telegram sinyal Goldie (`formatSignalTelegram`) kini menampilkan jumlah slot aktif dan total R terbuka tanpa emoji.
+- **Kain (`api/_aatas_det_engine.js`, `api/_aatas_det_handler.js`):**
+  - Perbaiki bug akuntansi komisi di `computeSettlement`: konstanta `0.0001` kini ikut dikali `mult` pada stres 2x.
+  - `CADJPY` yang belum memiliki tarif resmi di `MIFX_TERMS` kini di-skip rapi dengan HTTP `200` (`skipped: true, reason: 'cost_unverified_cadjpy'`), bukan HTTP `422`.
+  - Ditambahkan field shadow paralel tanpa mengubah aturan beku utama: `monday_gap_r`, `shadow_skip_gap_020`, `shadow_sl_045_hit`, `shadow_r_sl_045_2x`, `shadow_r_sl_045_gap_020_2x`.
+- **Pengaman `_cb_rates.js` (`api/_cb_rates.js`):**
+  - Error `scrapeBisPolicyRates()` kini dimasukkan ke array `failed` sehingga alarm Telegram menampilkan penyebab lengkap.
+  - Simpan snapshot rate live terakhir per mata uang di Redis (`cb_rates_last_good_v1`, TTL 30 hari) sebagai cadangan `last_good_cached` sebelum jatuh ke `CB_FALLBACK` statis Mei 2026.
+
+**Verifikasi.** Unit test baru/terbarui di `test/goldie.test.js`, `test/aatas_aj_engine.test.js`, `test/aatas_det_engine.test.js`; `npm test` 1814/1814 hijau.
 
 ## Changelog Session 532 (2026-12-25) — Pencatatan Status Manual-Only & Re-backtest Audit Celah
 

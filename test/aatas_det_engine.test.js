@@ -236,8 +236,14 @@ test('computeSettlement: hitung gross, net 1x, net 2x dengan biaya MIFX + 1 pip 
   };
   entry.terms = engine.MIFX_TERMS.GBPCAD;
   const quotes = { GBPCAD:[1.85,1.87], USDCAD:[1.35,1.35] };
-  const res = engine.computeSettlement({ entry, quotes, settledUtc: '2026-12-12T00:00:00Z' });
-  assert.ok(Math.abs(res.settled.r_net_2x - ((0.02-0.00046-1.85*0.07/9125-0.000135)/0.02)) < 1e-10);
+  const res = engine.computeSettlement({ entry, quotes, extrema: { high: 1.875, low: 1.84 }, settledUtc: '2026-12-12T00:00:00Z' });
+  // Komisi 0.0001 ikut dikali mult=2 -> (0.02 - 2*0.00023 - 1.85*0.07/9125) / 0.02 - 2*0.0001/0.02
+  const expected2x = ((0.02 - 0.00046 - 1.85 * 0.07 / 9125) * (1 / 1.35) - 2 * 0.0001) / (0.02 / 1.35);
+  assert.ok(Math.abs(res.settled.r_net_2x - expected2x) < 1e-10);
+  // Shadow SL 0.45R aktif karena MAE = (1.85 - 1.84) / 0.02 = 0.50R >= 0.45R
+  assert.equal(res.settled.shadow_sl_045_hit, true);
+  assert.ok(res.settled.shadow_r_sl_045_2x < -0.45);
+  assert.equal(res.settled.monday_gap_r, null);
   assert.equal(engine.computeSettlement({entry,quotes,settledUtc:'2026-12-11T20:59:59Z'}).ok,false);
   assert.equal(engine.computeSettlement({entry,quotes:{GBPCAD:quotes.GBPCAD},settledUtc:'2026-12-12T00:00:00Z'}).ok,false);
   assert.equal(res.ok, true);

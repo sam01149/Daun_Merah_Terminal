@@ -577,51 +577,132 @@ function evaluateAjEntry({ candidate, h1Bars, ffHighTimesByCcy, entryDayIso, gen
   return { ok: true, signal };
 }
 
-// Hitung hasil tutup PLAN AJ pada bar H1 (konservatif: cek SL dulu sebelum TP pada bar sama)
+// Hitung hasil tutup PLAN AJ pada bar H1 dengan paritas penuh:
+//   - Cek trigger_price (0.05 ATR primary naive-730, 0.025 ATR 6 mode tambahan) di jendela 08:00..09:00 NY
+//   - Jika tidak terpicu: 6 mode tambahan -> BATAL (cancelled_09ny_no_trigger); primary -> fallback harga 09:00 NY
+//   - Konservatif: cek SL dulu sebelum TP pada bar sama, gap-through SL realistis (fill di Open jika gap)
+//   - Estimasi swap inap dicatat (nights, swap_r) dan dibebankan di r_net_2x (konservatif seperti Goldie v3.11)
+const AJ_SWAP_PIPS_NIGHT = 2.0;
+
 function settleAjTrade({ entry, h1Bars, settledUtc = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z') }) {
   const startMs = Date.parse(entry.entry_window_start_utc);
+  const fallback09Ms = entry.fallback_09ny_utc ? Date.parse(entry.fallback_09ny_utc) : (startMs + 3600000);
   const expiryMs = Date.parse(entry.expiry_utc);
   const dir = entry.dir;
   const atr = Number(entry.atr14);
+  const digits = entry.pair.endsWith('JPY') ? 3 : 5;
+  const isPrimary = Boolean(entry.is_primary);
+  const triggerRatio = Number.isFinite(Number(entry.trigger_ratio_atr))
+    ? Number(entry.trigger_ratio_atr)
+    : (isPrimary ? 0.05 : 0.025);
+  const triggerPx = Number.isFinite(Number(entry.trigger_price))
+    ? Number(entry.trigger_price)
+    : roundN(entry.entry_ref + dir * triggerRatio * atr, digits);
+
   const relevant = [...(h1Bars || [])]
     .filter((b) => b.t_ms >= startMs && b.t_ms <= expiryMs)
     .sort((a, b) => a.t_ms - b.t_ms);
   if (!relevant.length) throw new Error(`Bar H1 tidak tersedia untuk settle ${entry.pair}`);
 
-  let exitPx = relevant[relevant.length - 1].c;
+  // 1. Cek jendela trigger 08:00..09:00 NY
+  const trigBars = relevant.filter((b) => b.t_ms < fallback09Ms);
+  const trigHitBar = trigBars.find((b) => (dir > 0 ? b.h >= triggerPx : b.l <= triggerPx));
+
+  let entryPx;
+  let entryMs;
+  let entryReason;
+  if (trigHitBar) {
+    entryPx = triggerPx;
+    entryMs = trigHitBar.t_ms;
+    entryReason = 'triggered';
+  } else if (!isPrimary) {
+    return {
+      settled_utc: settledUtc,
+      exit_utc: new Date(fallback09Ms).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+      entry_reason: 'cancelled_09ny_no_trigger',
+      exit_reason: 'cancelled_09ny_no_trigger',
+      cancelled: true,
+      px_in: null,
+      px_out: null,
+      trigger_price: triggerPx,
+      gap_sl: false,
+      nights: 0,
+      swap_r: 0,
+      r_gross: 0,
+      r_net_1x: 0,
+      r_net_2x: 0,
+    };
+  } else {
+    const bar09 = relevant.find((b) => b.t_ms === fallback09Ms)
+      || relevant.find((b) => b.t_ms > fallback09Ms)
+      || trigBars[trigBars.length - 1];
+    entryPx = bar09 ? (bar09.t_ms === fallback09Ms ? bar09.o : bar09.c) : entry.entry_ref;
+    entryMs = bar09 ? bar09.t_ms : fallback09Ms;
+    entryReason = 'fallback_09ny';
+  }
+
+  // SL/TP mengikuti jarak 1.0 ATR / 1.5 ATR dari harga masuk aktual
+  const slPx = roundN(entryPx - dir * 1.0 * atr, digits);
+  const tpPx = roundN(entryPx + dir * 1.5 * atr, digits);
+
+  const postEntryBars = relevant.filter((b) => (entryReason === 'triggered' ? b.t_ms > entryMs : b.t_ms >= entryMs));
+  const scanBars = postEntryBars.length ? postEntryBars : [relevant[relevant.length - 1]];
+
+  let exitPx = scanBars[scanBars.length - 1].c;
   let exitReason = 'time_exit';
-  let exitMs = relevant[relevant.length - 1].t_ms + 3600000;
-  for (const b of relevant) {
-    const hitSl = dir > 0 ? b.l <= entry.sl : b.h >= entry.sl;
-    const hitTp = dir > 0 ? b.h >= entry.tp : b.l <= entry.tp;
+  let exitMs = scanBars[scanBars.length - 1].t_ms + 3600000;
+  let gapSl = false;
+
+  for (const b of scanBars) {
+    const hitSl = dir > 0 ? b.l <= slPx : b.h >= slPx;
+    const hitTp = dir > 0 ? b.h >= tpPx : b.l <= tpPx;
     if (hitSl) {
-      exitPx = entry.sl;
+      // Gap-through SL realistis: jika open sudah melewati SL, isi di open
+      if (dir > 0 && b.o < slPx) {
+        exitPx = b.o;
+        gapSl = true;
+      } else if (dir < 0 && b.o > slPx) {
+        exitPx = b.o;
+        gapSl = true;
+      } else {
+        exitPx = slPx;
+      }
       exitReason = 'stop_loss';
       exitMs = b.t_ms;
       break;
     }
     if (hitTp) {
-      exitPx = entry.tp;
+      exitPx = tpPx;
       exitReason = 'take_profit';
       exitMs = b.t_ms;
       break;
     }
   }
 
-  const rawMove = (exitPx - entry.entry_ref) * dir;
+  const rawMove = (exitPx - entryPx) * dir;
   const ps = pipSize(entry.pair);
   const spPips = TYPICAL_SPREAD_PIPS[entry.pair] || 1.5;
   const cost1x = (spPips + 1.0) * ps; // spread + 1 pip slippage PP
   const cost2x = 2.0 * cost1x;
+  const nights = Math.max(0, Math.floor(exitMs / 86400000) - Math.floor(entryMs / 86400000));
+  const swapPx = nights * AJ_SWAP_PIPS_NIGHT * ps;
   return {
     settled_utc: settledUtc,
     exit_utc: new Date(exitMs).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+    entry_reason: entryReason,
     exit_reason: exitReason,
-    px_in: entry.entry_ref,
-    px_out: roundN(exitPx, entry.pair.endsWith('JPY') ? 3 : 5),
+    cancelled: false,
+    px_in: roundN(entryPx, digits),
+    px_out: roundN(exitPx, digits),
+    trigger_price: triggerPx,
+    sl_used: slPx,
+    tp_used: tpPx,
+    gap_sl: gapSl,
+    nights,
+    swap_r: roundN(swapPx / atr, 4),
     r_gross: roundN(rawMove / atr, 4),
     r_net_1x: roundN((rawMove - cost1x) / atr, 4),
-    r_net_2x: roundN((rawMove - cost2x) / atr, 4),
+    r_net_2x: roundN((rawMove - cost2x - swapPx) / atr, 4),
   };
 }
 

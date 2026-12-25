@@ -16,8 +16,10 @@ const CB_FALLBACK = {
 
 const { withSingleFlight } = require('./_fetch_lock');
 
-const RATES_CACHE_KEY = 'cb_rates_live_v2';
-const RATES_TTL_MS    = 6 * 60 * 60 * 1000; // 6 hours
+const RATES_CACHE_KEY     = 'cb_rates_live_v2';
+const RATES_LAST_GOOD_KEY = 'cb_rates_last_good_v1';
+const RATES_TTL_MS        = 6 * 60 * 60 * 1000; // 6 hours
+const LAST_GOOD_TTL_SEC   = 30 * 24 * 3600;     // 30 days backup sebelum fallback statis May 2026
 
 async function redisCmd(...args) {
   const REDIS_URL   = process.env.UPSTASH_REDIS_REST_URL;
@@ -229,13 +231,18 @@ const SCRAPERS = { USD: scrapeUSD, EUR: scrapeEUR, GBP: scrapeGBP, CAD: scrapeCA
 const CB_COVERAGE_MIN = 6; // dari 8 currency
 
 async function scrapeAllRates() {
+  const failed = [];
   const [primary, bis] = await Promise.all([
     Promise.allSettled(Object.entries(SCRAPERS).map(async ([cur, fn]) => [cur, await fn()])),
-    scrapeBisPolicyRates().catch(e => { console.warn('[cb-scrape] BIS gagal:', e.message); return {}; }),
+    scrapeBisPolicyRates().catch(e => {
+      const msg = `BIS: ${e?.message || 'unknown'}`;
+      failed.push(msg);
+      console.warn('[cb-scrape] BIS gagal:', e?.message);
+      return {};
+    }),
   ]);
 
   const rates = {};
-  const failed = [];
   for (const r of primary) {
     if (r.status === 'fulfilled') {
       const [cur, data] = r.value;
@@ -298,6 +305,17 @@ async function getLiveCbRates() {
     }
   } catch(e) { console.warn('cb_rates cache load failed:', e.message); }
 
+  let lastGoodRates = {};
+  try {
+    const lgRaw = await redisCmd('GET', RATES_LAST_GOOD_KEY);
+    if (lgRaw) {
+      const lgObj = JSON.parse(lgRaw);
+      if (lgObj && lgObj.rates && typeof lgObj.rates === 'object') {
+        lastGoodRates = lgObj.rates;
+      }
+    }
+  } catch(e) { console.warn('cb_rates last_good load failed:', e.message); }
+
   if (Object.keys(liveRates).length === 0) {
     // Cache expired — single-flight lock. Without it, concurrent calls from
     // cb-status.js (CB Bias tab) and admin.js (fundamental_get) missing cache
@@ -320,6 +338,12 @@ async function getLiveCbRates() {
           JSON.stringify({ rates: liveRates, fetchedAt: now }),
           'EX', 7 * 3600
         ).catch(() => {});
+        const mergedLastGood = { ...lastGoodRates, ...liveRates };
+        lastGoodRates = mergedLastGood;
+        redisCmd('SET', RATES_LAST_GOOD_KEY,
+          JSON.stringify({ rates: mergedLastGood, updatedAt: now }),
+          'EX', LAST_GOOD_TTL_SEC
+        ).catch(() => {});
       }
       if (sf.gotLock) sf.release();
     }
@@ -335,9 +359,13 @@ async function getLiveCbRates() {
     }
   } catch(e) { console.warn('cb_decisions load failed:', e.message); }
 
-  return Object.entries(CB_FALLBACK).map(([cur, fb]) =>
-    mergeCbRate(cur, fb, liveRates[cur], cbDecisions[cur], liveRates[cur] ? rateSource : 'fallback')
-  );
+  return Object.entries(CB_FALLBACK).map(([cur, fb]) => {
+    const hasLive = Boolean(liveRates[cur]);
+    const hasLastGood = !hasLive && Boolean(lastGoodRates[cur]);
+    const chosen = hasLive ? liveRates[cur] : (hasLastGood ? lastGoodRates[cur] : undefined);
+    const chosenSource = hasLive ? rateSource : (hasLastGood ? 'last_good_cached' : 'fallback');
+    return mergeCbRate(cur, fb, chosen, cbDecisions[cur], chosenSource);
+  });
 }
 
 // Pure merge logic — diekstrak (2026-07-29) supaya bisa ditest langsung tanpa
@@ -386,5 +414,5 @@ function mergeCbRate(cur, fb, live, dec, rateSource) {
 // (User-Agent + Accept) di `getText` juga ikut seragam — versi rate-path yang lama
 // memakai UA telanjang `DaunMerah/1.0` tanpa Accept dan konsisten gagal dari IP Vercel,
 // sementara UA di file ini terbukti dilayani FRED.
-module.exports = { CB_FALLBACK, getLiveCbRates, mergeCbRate, RATES_CACHE_KEY, RATES_TTL_MS,
+module.exports = { CB_FALLBACK, getLiveCbRates, mergeCbRate, RATES_CACHE_KEY, RATES_LAST_GOOD_KEY, RATES_TTL_MS,
                    fetchFredCsvLatest, _parseFredCsvLatest, _parseBisCbpol, _splitCsvLine };

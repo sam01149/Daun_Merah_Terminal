@@ -16,6 +16,8 @@ const { getTargetMondayUtc } = require('./_aatas_det_engine');
 const AJ_MACRO_KEY = 'aatas_aj:macro_history:v1';
 const AJ_LEDGER_KEY = 'aatas_aj:ledger:v1';
 const AJ_LOCK_KEY = 'aatas_aj:lock:v1';
+const AJ_FF_HISTORY_KEY = 'aatas_aj:ff_history:v1';
+const FF_HISTORY_KEEP_MS = 21 * 86400000;
 
 function safeJsonParse(raw, fallback = null) {
   if (!raw) return fallback;
@@ -35,6 +37,31 @@ async function readAjLedger(redisCmd) {
 async function readMacroPacked(redisCmd) {
   const raw = await redisCmd('GET', AJ_MACRO_KEY);
   return safeJsonParse(raw, null);
+}
+
+function mergeFfHistory(existingEvents, freshEvents, nowMs) {
+  const cutoffMs = nowMs - FF_HISTORY_KEEP_MS;
+  const map = new Map();
+  for (const ev of [...(existingEvents || []), ...(freshEvents || [])]) {
+    if (!ev || !ev.currency || !ev.title || !Number.isFinite(Number(ev.time_ms))) continue;
+    const ms = Number(ev.time_ms);
+    if (ms < cutoffMs) continue;
+    const key = `${String(ev.currency).toUpperCase()}|${ms}|${ev.title}`;
+    map.set(key, ev); // event terbaru menimpa jika ada pembaruan forecast/impact
+  }
+  return [...map.values()].sort((a, b) => Number(a.time_ms) - Number(b.time_ms));
+}
+
+async function readFfHistory(redisCmd) {
+  const raw = await redisCmd('GET', AJ_FF_HISTORY_KEY);
+  const parsed = safeJsonParse(raw, null);
+  return Array.isArray(parsed) ? parsed : [];
+}
+
+async function saveFfHistory(redisCmd, events, nowMs) {
+  const trimmed = mergeFfHistory([], events, nowMs);
+  await redisCmd('SET', AJ_FF_HISTORY_KEY, JSON.stringify(trimmed));
+  return trimmed;
 }
 
 // Parse XML kalender Forex Factory (thisweek / nextweek) -> [{ currency, title, impact, forecast, time_ms }]
@@ -179,7 +206,7 @@ async function handleAatasAj(req, res, {
       readMacroPacked(redisCmd),
     ]);
     const settled = ledger.entries.filter((e) => e.status === 'SETTLED' && e.settled);
-    const active = ledger.entries.filter((e) => e.status !== 'SETTLED');
+    const active = ledger.entries.filter((e) => e.status !== 'SETTLED' && e.status !== 'CANCELLED');
     const net1x = settled.reduce((a, e) => a + Number(e.settled.r_net_1x || 0), 0);
     const net2x = settled.reduce((a, e) => a + Number(e.settled.r_net_2x || 0), 0);
     const wins = settled.filter((e) => Number(e.settled.r_net_2x || 0) > 0).length;
@@ -273,9 +300,14 @@ async function handleAatasAj(req, res, {
       const mergedPacked = aj.packMacroRows([...baseRows, ...normNew], { nowMs: currentNow.getTime() });
       await redisCmd('SET', AJ_MACRO_KEY, JSON.stringify(mergedPacked));
 
-      const ffEvents = await fetchFfEvents({ fetchImpl });
+      const ffEventsFresh = await fetchFfEvents({ fetchImpl });
+      const ffEventsHistory = await readFfHistory(redisCmd);
+      const ffEvents = mergeFfHistory(ffEventsHistory, ffEventsFresh, currentNow.getTime());
       if (!ffEvents.length) {
         return res.status(422).json({ ok: false, op: 'screen', code: 'FF_CALENDAR_EMPTY' });
+      }
+      if (ffEventsFresh.length) {
+        await saveFfHistory(redisCmd, ffEvents, currentNow.getTime());
       }
 
       const fullRows = aj.unpackMacroRows(mergedPacked);
@@ -358,12 +390,13 @@ async function handleAatasAj(req, res, {
       const settledEntries = [];
       for (const entry of openList) {
         const h1Bars = await fetchYahooH1(entry.pair, { range: '14d', fetchImpl });
-        entry.settled = aj.settleAjTrade({
+        const settledRes = aj.settleAjTrade({
           entry,
           h1Bars,
           settledUtc: currentNow.toISOString().replace(/\.\d{3}Z$/, 'Z'),
         });
-        entry.status = 'SETTLED';
+        entry.settled = settledRes;
+        entry.status = settledRes.cancelled ? 'CANCELLED' : 'SETTLED';
         settledEntries.push(entry);
       }
       await redisCmd('SET', AJ_LEDGER_KEY, JSON.stringify(ledger));
@@ -380,7 +413,9 @@ module.exports = {
   AJ_MACRO_KEY,
   AJ_LEDGER_KEY,
   AJ_LOCK_KEY,
+  AJ_FF_HISTORY_KEY,
   parseFfCalendarXml,
+  mergeFfHistory,
   fetchTradingViewEvents,
   fetchFfEvents,
   fetchYahooH1,

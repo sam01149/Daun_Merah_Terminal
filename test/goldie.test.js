@@ -54,21 +54,51 @@ test('G1 Close Anti-BOS 24j: abaikan wick palsu, blokir SELL hanya saat Close me
   assert.equal(goldie.checkG1Bos24(bars, 1).pass, true);
 });
 
-test('evaluateGoldieTick: dedup per bar H1 mencegah duplikat dan memicu Pra-NY 12 UTC', () => {
+test('evaluateGoldieTick: V2 C5_KEEP_RSI larang NY/RSI solo, izinkan saat EMA aktif + tampilkan slot di Telegram', () => {
+  assert.equal(goldie.DEFAULT_CFG.emaTrailAtrMult, 3.0);
+  assert.equal(goldie.DEFAULT_CFG.nyMaxHoldH, 16);
+  assert.equal(goldie.DEFAULT_CFG.emaOnlySolo, true);
+
   const evalEpoch = Math.floor(Date.UTC(2026, 11, 22, 12, 0, 0) / 1000);
   const h1 = makeTrendCandles(260, 3600, evalEpoch - 260 * 3600, 3900, -1.0, 4);
   h1.push({ t: evalEpoch, o: 3639.5, h: 3640, l: 3639, c: 3639.5, v: 0 });
   const h4 = makeTrendCandles(260, 14400, evalEpoch - 260 * 14400, 4200, -2.0, 8);
   const d1 = makeTrendCandles(90, 86400, evalEpoch - 90 * 86400, 4100, -4.0, 15);
 
-  const res1 = goldie.evaluateGoldieTick({
+  // Tanpa EMA aktif -> NY solo tidak boleh buka posisi (emaOnlySolo=true)
+  const resSolo = goldie.evaluateGoldieTick({
     h1Candles: h1, h4Candles: h4, d1Candles: d1,
     state: null, nowSec: evalEpoch + 60,
   });
+  assert.equal(resSolo.ok, true);
+  assert.equal(resSolo.newSignals.length, 0);
+
+  // Dengan EMA aktif searah (SELL) -> Pra-NY boleh konfirmasi, pesan memuat info slot aktif tanpa emoji
+  const stateWithEma = {
+    version: '3.11',
+    lastEvaluatedH1: evalEpoch - 3600,
+    lastNyDayUtc: '',
+    slots: {
+      RSI: null,
+      EMA: {
+        key: 'EMA', name: 'EMA20 Pullback', side: -1, openPx: 3650, initSl: 3670, sl: 3670,
+        tp: 0, rr: 0, slDist: 20, peakPx: 3650, openEpoch: evalEpoch - 3600,
+        maxHoldH: 72, trailMult: 3.0, trailActR: 1.0, exitPlan: 'Trail 3.0x ATR / Max 72j',
+      },
+      NY: null,
+    },
+  };
+  const res1 = goldie.evaluateGoldieTick({
+    h1Candles: h1, h4Candles: h4, d1Candles: d1,
+    state: stateWithEma, nowSec: evalEpoch + 60,
+  });
   assert.equal(res1.ok, true);
-  assert.ok(res1.newSignals.some(s => s.key === 'NY' && s.side === -1 && s.name.includes('Pra-NY')));
+  const nySig = res1.newSignals.find(s => s.key === 'NY' && s.side === -1 && s.name.includes('Pra-NY'));
+  assert.ok(nySig);
+  assert.equal(nySig.maxHoldH, 16);
   assert.ok(res1.messages.length >= 1);
   assert.ok(res1.messages[0].includes('GOLDIE v3.11 SINYAL'));
+  assert.ok(res1.messages[0].includes('Slot aktif: 2/3 (2.0R terbuka)'));
   assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(res1.messages[0]), 'Pesan Telegram dilarang berisi emoji');
 
   const res2 = goldie.evaluateGoldieTick({
@@ -80,7 +110,7 @@ test('evaluateGoldieTick: dedup per bar H1 mencegah duplikat dan memicu Pra-NY 1
   assert.equal(res2.messages.length, 0);
 });
 
-test('evaluateGoldieTick: Guard G1 Close memblokir SELL saat terjadi break Close 24j pada 6 bar terakhir', () => {
+test('evaluateGoldieTick: Guard G1 Close memblokir RSI2 SELL (saat EMA aktif) bila terjadi break Close 24j', () => {
   const evalEpoch = Math.floor(Date.UTC(2026, 11, 24, 0, 0, 0) / 1000);
   const h1 = makeTrendCandles(260, 3600, evalEpoch - 260 * 3600, 3900, -1.0, 3);
   const prevClose24 = Math.max(...h1.slice(-30, -6).map(x => x.c));
@@ -98,9 +128,23 @@ test('evaluateGoldieTick: Guard G1 Close memblokir SELL saat terjadi break Close
   const h4 = makeTrendCandles(260, 14400, evalEpoch - 260 * 14400, 4400, -2.0, 8);
   const d1 = makeTrendCandles(90, 86400, evalEpoch - 90 * 86400, 4200, -4.0, 15);
 
+  const stateWithEma = {
+    version: '3.11',
+    lastEvaluatedH1: evalEpoch - 3600,
+    lastNyDayUtc: '',
+    slots: {
+      RSI: null,
+      EMA: {
+        key: 'EMA', name: 'EMA20 Pullback', side: -1, openPx: 3750, initSl: 3900, sl: 3900,
+        tp: 0, rr: 0, slDist: 150, peakPx: 3750, openEpoch: evalEpoch - 3600,
+        maxHoldH: 72, trailMult: 3.0, trailActR: 1.0, exitPlan: 'Trail 3.0x ATR / Max 72j',
+      },
+      NY: null,
+    },
+  };
   const res = goldie.evaluateGoldieTick({
     h1Candles: h1, h4Candles: h4, d1Candles: d1,
-    state: null, nowSec: evalEpoch + 60,
+    state: stateWithEma, nowSec: evalEpoch + 60,
   });
   assert.equal(res.ok, true);
   assert.equal(res.newSignals.length, 0);
@@ -186,11 +230,15 @@ test('ledger Goldie: menghitung Net 1x, Net 2x + swap inap, dedup ID, dan statis
   assert.equal(stats.max_dd_r_2x, 1.016);
 });
 
-test('isolasi UI Goldie: Mesin 3 ada di dev-auto-entry.html, nol di index.html', () => {
+test('isolasi UI Goldie: Mesin 3 ada di dev-auto-entry.html, nol di index.html, lock admin pakai Lua token-check', () => {
   const devHtml = fs.readFileSync(path.join(__dirname, '..', 'dev-auto-entry.html'), 'utf8');
   const pubHtml = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const adminJs = fs.readFileSync(path.join(__dirname, '..', 'api', 'admin.js'), 'utf8');
   assert.ok(devHtml.includes('id="aatasGoldieSummary"'));
   assert.ok(devHtml.includes('/api/admin?action=goldie_tick&op=status'));
   assert.ok(devHtml.includes('Goldie (v3.1 XAU)'));
   assert.equal(pubHtml.includes('goldie_tick'), false);
+  assert.ok(adminJs.includes("redis.call('GET',KEYS[1])==ARGV[1]"));
+  const goldieSlice = adminJs.slice(adminJs.indexOf('async function handleGoldieTick'));
+  assert.equal(goldieSlice.includes("redisCmd('DEL', lockKey)"), false);
 });

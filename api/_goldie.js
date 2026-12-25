@@ -28,14 +28,15 @@ const DEFAULT_CFG = {
   rsiMaxHoldH: 96,
   emaPullbackPeriod: 20,
   emaSlAtrMult: 2.0,
-  emaTrailAtrMult: 2.5,
+  emaTrailAtrMult: 3.0, // V2 C5_KEEP_RSI: naik dari 2.5 ke 3.0 ATR
   emaTrailActR: 1.0,
   emaMaxHoldH: 72,
   nyEntryHourUtc: 12, // 12:00 UTC = 19:00 WIB (07:00/08:00 ET, pra-COMEX/NY)
-  nyMaxHoldH: 8,
+  nyMaxHoldH: 16,     // V2 C5_KEEP_RSI: naik dari 8 ke 16 jam
   nySlAtrMult: 2.0,
   skipRollover: true,
   enableG1Bos24: true, // Guard G1 Close: blokir entry melawan break Close 24j dalam 6j terakhir
+  emaOnlySolo: true,   // V2 C5_KEEP_RSI: hanya EMA20 boleh entry solo; RSI2/Pra-NY wajib konfirmasi EMA aktif searah
 };
 
 // ===== INDIKATOR MURNI (PARITAS MT5 iMA / iRSI / iATR) =====
@@ -303,7 +304,7 @@ function checkG1Bos24(closedH1, side) {
   return { pass: true, reason: 'ok' };
 }
 
-function formatSignalTelegram(sig, trend, nowSec) {
+function formatSignalTelegram(sig, trend, nowSec, activeCount = 1) {
   const dir = sig.side > 0 ? 'BUY' : 'SELL';
   const slPips = Math.round(sig.slDist * 10);
   const oneR = sig.side > 0 ? round2(sig.openPx + sig.slDist) : round2(sig.openPx - sig.slDist);
@@ -316,6 +317,7 @@ function formatSignalTelegram(sig, trend, nowSec) {
     `Harga: ${sig.openPx.toFixed(2)}`,
     `SL: ${sig.sl.toFixed(2)} ($${sig.slDist.toFixed(1)} / ${slPips} pips)`,
     `Target: ${targetLine}`,
+    `Slot aktif: ${activeCount}/${MAX_CONCURRENT} (${activeCount.toFixed(1)}R terbuka)`,
     `Tren: D1 ${trend.d1} | H4 ${trend.h4} | H1 ${trend.h1}`,
     `Guard G1 (Anti-BOS 24j Close): LOLOS`,
     `Waktu: ${wibClockFromSec(nowSec)} WIB`,
@@ -535,20 +537,7 @@ function evaluateGoldieTick({ h1Candles, h4Candles, d1Candles, state, nowSec = M
   if (!rolloverSkipped && activeCount < MAX_CONCURRENT) {
     const candidates = [];
 
-    // Engine 1: RSI(2) Pullback + Candle Turn
-    if (!nextSlots.RSI) {
-      let side = 0;
-      if (d1Up && h4Up && bar1.c > e200H1 && rsi2_2 <= cfg.rsiThreshold && bar1.c > bar1.o) side = 1;
-      else if (d1Dn && h4Dn && bar1.c < e200H1 && rsi2_2 >= (100 - cfg.rsiThreshold) && bar1.c < bar1.o) side = -1;
-      if (side !== 0) {
-        candidates.push({
-          key: 'RSI', name: 'RSI2 Turn', side, slMult: cfg.rsiSlAtrMult, rr: cfg.rsiRr,
-          trailMult: 0, trailActR: 1.0, maxHoldH: cfg.rsiMaxHoldH, exitPlan: `Max ${cfg.rsiMaxHoldH}j`,
-        });
-      }
-    }
-
-    // Engine 2: EMA20 Dynamic Pullback + Trailing
+    // Engine 2: EMA20 Dynamic Pullback + Trailing (dievaluasi lebih dulu agar solo-EMA aktif bisa dikonfirmasi RSI/NY di bar yang sama)
     if (!nextSlots.EMA) {
       let side = 0;
       if (d1Up && h4Up && h1Up && bar1.l <= e20H1 && bar1.c > e20H1 && bar1.c > bar1.o) side = 1;
@@ -558,6 +547,19 @@ function evaluateGoldieTick({ h1Candles, h4Candles, d1Candles, state, nowSec = M
           key: 'EMA', name: 'EMA20 Pullback', side, slMult: cfg.emaSlAtrMult, rr: 0,
           trailMult: cfg.emaTrailAtrMult, trailActR: cfg.emaTrailActR, maxHoldH: cfg.emaMaxHoldH,
           exitPlan: `Trail ${cfg.emaTrailAtrMult.toFixed(1)}x ATR / Max ${cfg.emaMaxHoldH}j`,
+        });
+      }
+    }
+
+    // Engine 1: RSI(2) Pullback + Candle Turn (tetap aktif — V2 C5_KEEP_RSI; hanya konfirmasi jika emaOnlySolo=true)
+    if (!nextSlots.RSI) {
+      let side = 0;
+      if (d1Up && h4Up && bar1.c > e200H1 && rsi2_2 <= cfg.rsiThreshold && bar1.c > bar1.o) side = 1;
+      else if (d1Dn && h4Dn && bar1.c < e200H1 && rsi2_2 >= (100 - cfg.rsiThreshold) && bar1.c < bar1.o) side = -1;
+      if (side !== 0) {
+        candidates.push({
+          key: 'RSI', name: 'RSI2 Turn', side, slMult: cfg.rsiSlAtrMult, rr: cfg.rsiRr,
+          trailMult: 0, trailActR: 1.0, maxHoldH: cfg.rsiMaxHoldH, exitPlan: `Max ${cfg.rsiMaxHoldH}j`,
         });
       }
     }
@@ -579,6 +581,7 @@ function evaluateGoldieTick({ h1Candles, h4Candles, d1Candles, state, nowSec = M
 
     for (const c of candidates) {
       if (activeCount >= MAX_CONCURRENT) break;
+      if (cfg.emaOnlySolo && c.key !== 'EMA' && !nextSlots.EMA) continue;
       if (openDir !== 0 && openDir !== c.side) continue;
 
       if (cfg.enableG1Bos24) {
@@ -615,7 +618,7 @@ function evaluateGoldieTick({ h1Candles, h4Candles, d1Candles, state, nowSec = M
       activeCount++;
       openDir = c.side;
       newSignals.push(slotObj);
-      messages.push(formatSignalTelegram(slotObj, trend, nowSec));
+      messages.push(formatSignalTelegram(slotObj, trend, nowSec, activeCount));
     }
   }
 

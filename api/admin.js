@@ -10552,9 +10552,11 @@ async function goldieTickHandler(req, res, isCron) {
   }
 
   const lockKey = goldie.GOLDIE_LOCK_KEY;
+  let lockToken = null;
   if (!dryRun) {
-    const gotLock = await _acquireLockWithRetry(lockKey);
-    if (!gotLock) {
+    lockToken = require('node:crypto').randomUUID();
+    const gotLock = await redisCmd('SET', lockKey, lockToken, 'NX', 'EX', '45').catch(() => null);
+    if (gotLock !== 'OK') {
       return res.status(200).json({ ok: true, skipped: 'lock_busy' });
     }
   }
@@ -10619,6 +10621,14 @@ async function goldieTickHandler(req, res, isCron) {
   } catch (e) {
     return res.status(500).json({ ok: false, error: e.message });
   } finally {
-    if (!dryRun) redisCmd('DEL', lockKey).catch(() => {});
+    if (!dryRun && lockToken) {
+      await redisCmd(
+        'EVAL',
+        "if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) else return 0 end",
+        1,
+        lockKey,
+        lockToken
+      ).catch(() => {});
+    }
   }
 }

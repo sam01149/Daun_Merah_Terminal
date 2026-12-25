@@ -312,7 +312,8 @@ function computeSettlement({ entry, quotes, extrema = null, settledUtc = new Dat
   const raw = (cl-op)*entry.dir;
   const cost = (spread+1)*pipSize(p);
   const swap = op*(entry.dir > 0 ? long : short)*4/36500;
-  const net = mult => ((raw - mult*cost + swap)*end - 0.0001)/risk;
+  // Komisi USD 10/lot (0.0001 USD per unit base) ikut dikali mult pada stres 2x.
+  const net = mult => ((raw - mult*cost + swap)*end - mult*0.0001)/risk;
   let mfeR = null;
   let maeR = null;
   const hi = Number(extrema?.high);
@@ -323,12 +324,35 @@ function computeSettlement({ entry, quotes, extrema = null, settledUtc = new Dat
     mfeR = roundN(favPx * end / risk, 4);
     maeR = roundN(advPx * end / risk, 4);
   }
+  // Field shadow paralel (tidak menimpa aturan beku utama E2_20_60_V2):
+  // - Gap Senin searah > +0.20R terhadap fri_close_ref
+  // - Simulasi SL 0.45R ATR (proksi dari mae_r pekanan)
+  const friRef = Number(entry.fri_close_ref);
+  const mondayGapR = (Number.isFinite(friRef) && friRef > 0)
+    ? roundN(((op - friRef) * entry.dir * end) / risk, 4)
+    : null;
+  const shadowSkipGap020 = mondayGapR !== null && mondayGapR > 0.20;
+  const costDrag2xR = ((2 * cost - swap) * end + 2 * 0.0001) / risk;
+  const shadowSl045Hit = maeR !== null ? maeR >= 0.45 : null;
+  const rNet2x = net(2);
+  const shadowRSl0452x = shadowSl045Hit === null
+    ? null
+    : roundN(shadowSl045Hit ? (-0.45 - costDrag2xR) : rNet2x, 4);
+  const shadowRSl045Gap0202x = shadowRSl0452x === null
+    ? null
+    : (shadowSkipGap020 ? 0 : shadowRSl0452x);
+
   return { ok:true, settled:{
     settled_utc:settledUtc, entry_day:entry.week, exit_day:addDaysIso(entry.week,4),
     entry_utc:new Date(t).toISOString(), exit_utc:new Date(t+116*3600000).toISOString(),
     px_in:op, px_out:cl, conversion:fx, commission_usd_lot:10,
-    r_gross:raw*end/risk, r_net_1x:net(1), r_net_2x:net(2),
+    r_gross:raw*end/risk, r_net_1x:net(1), r_net_2x:rNet2x,
     mfe_r: mfeR, mae_r: maeR,
+    monday_gap_r: mondayGapR,
+    shadow_skip_gap_020: shadowSkipGap020,
+    shadow_sl_045_hit: shadowSl045Hit,
+    shadow_r_sl_045_2x: shadowRSl0452x,
+    shadow_r_sl_045_gap_020_2x: shadowRSl045Gap0202x,
   }};
 }
 

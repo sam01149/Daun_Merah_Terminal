@@ -188,3 +188,75 @@ test('isolasi UI PLAN AJ: panel dua mesin ada di dev-auto-entry.html, nol di ind
   assert.ok(devHtml.includes('function getDetChartItems()'));
   assert.equal(pubHtml.includes('aatas_aj'), false);
 });
+
+test('settleAjTrade paritas PLAN AJ: cancel 09:00 NY, trigger_price, gap-SL, dan swap inap', () => {
+  const startMs = Date.UTC(2026, 11, 14, 13, 0, 0); // 08:00 NY EST
+  const fallback09Ms = startMs + 3600000;
+  const expiryMs = Date.UTC(2026, 11, 15, 20, 55, 0);
+  const baseEntry = {
+    pair: 'EURUSD',
+    dir: 1,
+    is_primary: false,
+    entry_ref: 1.10000,
+    atr14: 0.01000,
+    trigger_ratio_atr: 0.025,
+    trigger_price: 1.10025,
+    sl: 1.09000,
+    tp: 1.11500,
+    entry_window_start_utc: new Date(startMs).toISOString(),
+    fallback_09ny_utc: new Date(fallback09Ms).toISOString(),
+    expiry_utc: new Date(expiryMs).toISOString(),
+  };
+
+  // 1. Non-primary tidak menyentuh trigger_price sebelum 09:00 NY -> CANCELLED
+  const noTrigBars = [
+    { t_ms: startMs, o: 1.1000, h: 1.1001, l: 1.0990, c: 1.0995 },
+    { t_ms: fallback09Ms, o: 1.0995, h: 1.1050, l: 1.0990, c: 1.1040 },
+  ];
+  const cancelRes = aj.settleAjTrade({ entry: baseEntry, h1Bars: noTrigBars });
+  assert.equal(cancelRes.cancelled, true);
+  assert.equal(cancelRes.exit_reason, 'cancelled_09ny_no_trigger');
+  assert.equal(cancelRes.r_net_2x, 0);
+
+  // 2. Non-primary menyentuh trigger_price, lalu kena gap-through SL keesokan harinya -> gap_sl=true & swap dihitung
+  const trigGapBars = [
+    { t_ms: startMs, o: 1.1000, h: 1.1004, l: 1.0998, c: 1.1003 }, // trigger hit di 1.10025
+    { t_ms: startMs + 24 * 3600000, o: 1.0880, h: 1.0910, l: 1.0870, c: 1.0890 }, // gap bawah melewati SL 1.09025
+  ];
+  const gapRes = aj.settleAjTrade({ entry: baseEntry, h1Bars: trigGapBars });
+  assert.equal(gapRes.cancelled, false);
+  assert.equal(gapRes.entry_reason, 'triggered');
+  assert.equal(gapRes.px_in, 1.10025);
+  assert.equal(gapRes.exit_reason, 'stop_loss');
+  assert.equal(gapRes.gap_sl, true);
+  assert.equal(gapRes.px_out, 1.0880);
+  assert.equal(gapRes.nights, 1);
+  assert.ok(gapRes.swap_r > 0);
+  assert.ok(gapRes.r_net_2x < gapRes.r_net_1x);
+
+  // 3. Primary tidak menyentuh trigger -> fallback 09:00 NY
+  const primaryRes = aj.settleAjTrade({
+    entry: { ...baseEntry, is_primary: true, trigger_ratio_atr: 0.05, trigger_price: 1.1005 },
+    h1Bars: noTrigBars,
+  });
+  assert.equal(primaryRes.cancelled, false);
+  assert.equal(primaryRes.entry_reason, 'fallback_09ny');
+  assert.equal(primaryRes.px_in, 1.0995);
+});
+
+test('mergeFfHistory menyimpan event suku bunga pekan lalu untuk policyReleases', () => {
+  const nowMs = Date.UTC(2026, 11, 21, 22, 15, 0); // Senin pagi WIB
+  const lastWeekMs = nowMs - 4 * 86400000;
+  const oldMs = nowMs - 30 * 86400000;
+  const existing = [
+    { currency: 'USD', title: 'Federal Funds Rate', impact: 'High', forecast: '3.75%', time_ms: lastWeekMs },
+    { currency: 'EUR', title: 'Main Refinancing Rate', impact: 'High', forecast: '2.15%', time_ms: oldMs },
+  ];
+  const fresh = [
+    { currency: 'GBP', title: 'Official Bank Rate', impact: 'High', forecast: '3.75%', time_ms: nowMs + 86400000 },
+  ];
+  const merged = ajHandler.mergeFfHistory(existing, fresh, nowMs);
+  assert.equal(merged.length, 2);
+  assert.ok(merged.some((e) => e.currency === 'USD' && e.time_ms === lastWeekMs));
+  assert.ok(merged.some((e) => e.currency === 'GBP'));
+});

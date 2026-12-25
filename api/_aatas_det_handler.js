@@ -269,7 +269,19 @@ async function handleAatasDet(req, res, {
         generatedUtc: generated.toISOString().replace(/\.\d{3}Z$/, 'Z'),
       });
 
-      if (!signal.terms) return res.status(422).json({ ok:false, code:'COST_UNVERIFIED', pair:signal.pair });
+      if (!signal.terms) {
+        const skipReason = signal.pair === 'CADJPY' ? 'cost_unverified_cadjpy' : 'cost_unverified';
+        return res.status(200).json({
+          ok: true,
+          op: 'signal',
+          skipped: true,
+          reason: skipReason,
+          ...(dryRun ? { dry_run: true } : {}),
+          week: weekMonday,
+          pair: signal.pair,
+          action: signal.action,
+        });
+      }
       const scoreSpread = engine.computeScoreSpread(signal);
       if (scoreSpread < engine.MIN_SCORE_SPREAD) {
         return res.status(200).json({
