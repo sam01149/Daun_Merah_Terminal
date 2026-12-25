@@ -1,0 +1,22 @@
+name: Crypto Trinity 24/7 Tick
+
+on:
+  schedule:
+    # Tiap 10 menit, 24/7 (kripto tidak tutup akhir pekan). Gratis via GitHub Actions.
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Run crypto_trinity tick (real-time price/SL/BEP/funding)
+        run: |
+          RESP=$(curl -sS -w "\nHTTP_STATUS:%{http_code}" \
+            -H "x-cron-secret: ${{ secrets.CRON_SECRET }}" \
+            --max-time 30 \
+            "https://financial-feed-app.vercel.app/api/admin?action=crypto_trinity&op=tick")
+          echo "$RESP"
+          CODE=$(echo "$RESP" | tail -n1 | cut -d: -f2)
+          test "$CODE" -eq 200
