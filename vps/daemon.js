@@ -1975,24 +1975,24 @@ function escTgMd(v) {
 
 function formatAatasDetSignalTelegram(payload) {
   if (!payload || typeof payload !== 'object') {
-    return '*[Kain (E2 V2)] Sinyal Mingguan — Gagal*\nRespons server kosong atau tidak valid.';
+    return '*[FOREX | Kain (E2 V2)] Sinyal Mingguan — Gagal*\nRespons server kosong atau tidak valid.';
   }
   if (payload.code === 'DATA_STALE') {
     const issues = Array.isArray(payload.freshness?.issues) ? payload.freshness.issues.join(', ') : 'tidak diketahui';
-    return `*[Kain (E2 V2)] Sinyal Mingguan — Data Belum Segar*\nPekan: ${escTgMd(payload.week || '-')}\nBatas data Jumat: ${escTgMd(payload.cutoff_friday || '-')}\nStatus: \`DATA_STALE\` (tidak ada transaksi minggu ini agar tidak memakai data basi)\nDetail: ${escTgMd(issues)}`;
+    return `*[FOREX | Kain (E2 V2)] Sinyal Mingguan — Data Belum Segar*\nPekan: ${escTgMd(payload.week || '-')}\nBatas data Jumat: ${escTgMd(payload.cutoff_friday || '-')}\nStatus: \`DATA_STALE\` (tidak ada transaksi minggu ini agar tidak memakai data basi)\nDetail: ${escTgMd(issues)}`;
   }
   if (!payload.ok) {
-    return `*[Kain (E2 V2)] Sinyal Mingguan — Gagal*\nDetail: ${escTgMd(payload.error || 'error tidak diketahui')}`;
+    return `*[FOREX | Kain (E2 V2)] Sinyal Mingguan — Gagal*\nDetail: ${escTgMd(payload.error || 'error tidak diketahui')}`;
   }
   const s = payload.signal;
   if (!s && payload.reason === 'weak_signal_spread') {
     return [
-      `*[Kain (E2 V2)] Sinyal Mingguan — Pekan ${escTgMd(payload.week || '-')}*`,
+      `*[FOREX | Kain (E2 V2)] Sinyal Mingguan — Pekan ${escTgMd(payload.week || '-')}*`,
       'Status: *No Trade (Libur Pekan Ini)*',
       `Alasan: Sinyal terlalu lemah — selisih skor ${payload.score_spread ?? '-'} di bawah batas minimal ${payload.min_score_spread ?? 2.0} (kandidat ${escTgMd(payload.action || '')} ${escTgMd(payload.pair || '-')} dilewati agar tidak memaksa entry).`,
     ].join('\n');
   }
-  if (!s) return `*[Kain (E2 V2)] Sinyal Mingguan*\nDilewati (${escTgMd(payload.reason || 'tanpa sinyal')}).`;
+  if (!s) return `*[FOREX | Kain (E2 V2)] Sinyal Mingguan*\nDilewati (${escTgMd(payload.reason || 'tanpa sinyal')}).`;
   const scoreStr = s.scores
     ? Object.entries(s.scores).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v >= 0 ? '+' : ''}${Number(v).toFixed(2)}`).join(' | ')
     : '-';
@@ -2008,7 +2008,7 @@ function formatAatasDetSignalTelegram(payload) {
   if (hasYieldChg) yieldParts.push(`Momentum 60 hari ${fmtPct(Number(s.y2_chg60[s.long_ccy]) - Number(s.y2_chg60[s.short_ccy]))}`);
   const yieldLine = yieldParts.length ? `Dukungan Obligasi: ${yieldParts.join(' | ')}` : null;
   return [
-    `*[Kain (E2 V2)] Sinyal Mingguan — Pekan ${escTgMd(s.week)}*${tag}`,
+    `*[FOREX | Kain (E2 V2)] Sinyal Mingguan — Pekan ${escTgMd(s.week)}*${tag}`,
     '',
     `Aksi: *${escTgMd(s.action)} ${escTgMd(s.pair)}* (Beli ${escTgMd(s.long_ccy)}, Jual ${escTgMd(s.short_ccy)})`,
     'Jadwal Masuk: Senin pukul 07.00 WIB di harga pasar',
@@ -2025,13 +2025,13 @@ function formatAatasDetSignalTelegram(payload) {
 
 function formatAatasDetSettleTelegram(payload) {
   if (!payload || typeof payload !== 'object') {
-    return '*[Kain (E2 V2)] Hasil Mingguan — Gagal*\nRespons server kosong atau tidak valid.';
+    return '*[FOREX | Kain (E2 V2)] Hasil Mingguan — Gagal*\nRespons server kosong atau tidak valid.';
   }
   if (!payload.ok) {
-    return `*[Kain (E2 V2)] Hasil Mingguan — Tertunda/Gagal*\nPekan: ${escTgMd(payload.week || '-')}\nAlasan: ${escTgMd(payload.reason || payload.error || 'tidak diketahui')}`;
+    return `*[FOREX | Kain (E2 V2)] Hasil Mingguan — Tertunda/Gagal*\nPekan: ${escTgMd(payload.week || '-')}\nAlasan: ${escTgMd(payload.reason || payload.error || 'tidak diketahui')}`;
   }
   if (payload.skipped) {
-    return `*[Kain (E2 V2)] Hasil Mingguan — Dilewati*\nPekan: ${escTgMd(payload.week || payload.entry?.week || '-')}\nAlasan: ${escTgMd(payload.reason || 'sudah diproses sebelumnya')}`;
+    return `*[FOREX | Kain (E2 V2)] Hasil Mingguan — Dilewati*\nPekan: ${escTgMd(payload.week || payload.entry?.week || '-')}\nAlasan: ${escTgMd(payload.reason || 'sudah diproses sebelumnya')}`;
   }
   const e = payload.entry || {};
   const st = e.settled || {};
@@ -2040,7 +2040,7 @@ function formatAatasDetSettleTelegram(payload) {
   const m2_2x = stats.engine2_2x || {};
   const fmtR = (v) => (v == null ? '-' : `${Number(v) >= 0 ? '+' : ''}${Number(v).toFixed(3)}R`);
   return [
-    `*[Kain (E2 V2)] Hasil Mingguan — Pekan ${escTgMd(e.week || '-')}*`,
+    `*[FOREX | Kain (E2 V2)] Hasil Mingguan — Pekan ${escTgMd(e.week || '-')}*`,
     '',
     `Posisi: *${escTgMd(e.action || '-')} ${escTgMd(e.pair || '-')}* (${escTgMd(st.entry_day || '-')} s.d. ${escTgMd(st.exit_day || '-')})`,
     `Harga Masuk -> Tutup: ${st.px_in ?? '-'} -> ${st.px_out ?? '-'}`,
@@ -2127,20 +2127,20 @@ function formatUtcToWibLabel(utcIso) {
 
 function formatAatasAjTelegram(op, payload) {
   if (!payload || typeof payload !== 'object') {
-    return `*[Habel (AJ)] Error (${escTgMd(op)})*\nRespons server kosong atau tidak valid.`;
+    return `*[FOREX | Habel (AJ)] Error (${escTgMd(op)})*\nRespons server kosong atau tidak valid.`;
   }
   if (!payload.ok) {
-    return `*[Habel (AJ)] Peringatan (${escTgMd(op)})*\nKode: \`${escTgMd(payload.code || 'ERROR')}\`\nDetail: ${escTgMd(payload.error || 'gagal diproses')}`;
+    return `*[FOREX | Habel (AJ)] Peringatan (${escTgMd(op)})*\nKode: \`${escTgMd(payload.code || 'ERROR')}\`\nDetail: ${escTgMd(payload.error || 'gagal diproses')}`;
   }
   if (op === 'screen') {
     const sc = payload.screen || {};
     const cands = Array.isArray(sc.ordered_candidates) ? sc.ordered_candidates : [];
     if (!cands.length) {
-      return `*[Habel (AJ)] Saringan Pekan ${escTgMd(sc.week || '-')}*\nTidak ada kandidat pekan tenang minggu ini (libur pantau).`;
+      return `*[FOREX | Habel (AJ)] Saringan Pekan ${escTgMd(sc.week || '-')}*\nTidak ada kandidat pekan tenang minggu ini (libur pantau).`;
     }
     const list = cands.slice(0, 4).map((c) => `${c.action} ${c.pair} (pemicu ${c.driver}, mode ${c.mode})`).join('\n- ');
     return [
-      `*[Habel (AJ)] Kandidat Pekan ${escTgMd(sc.week || '-')}*`,
+      `*[FOREX | Habel (AJ)] Kandidat Pekan ${escTgMd(sc.week || '-')}*`,
       `Ditemukan ${cands.length} kandidat pekan tenang:`,
       `- ${escTgMd(list)}`,
       'Jadwal cek entry: Senin & Selasa pukul 19.00/20.00 WIB (08.00 New York).',
@@ -2155,7 +2155,7 @@ function formatAatasAjTelegram(op, payload) {
       ? `Masuk saat harga menyentuh pemicu ${s.trigger_price} dalam 1 jam pertama, atau masuk di harga pasar 1 jam kemudian bila bebas berita.`
       : `Tunggu 1 jam (${formatUtcToWibLabel(s.fallback_09ny_utc)}); masuk hanya bila harga belum melampaui pemicu ${s.trigger_price}.`;
     return [
-      `*[Habel (AJ)] Saran Entry — Pekan ${escTgMd(s.week)}*`,
+      `*[FOREX | Habel (AJ)] Saran Entry — Pekan ${escTgMd(s.week)}*`,
       '',
       `Aksi: *${escTgMd(s.action)} ${escTgMd(s.pair)}* (penggerak ${escTgMd(s.driver)}, lawan netral ${escTgMd(s.opponent)})`,
       `Harga Acuan: ${s.entry_ref} | Pemicu: *${s.trigger_price}*`,
@@ -2173,7 +2173,7 @@ function formatAatasAjTelegram(op, payload) {
     return list.map((e) => {
       const st = e.settled || {};
       return [
-        `*[Habel (AJ)] Hasil Transaksi — Pekan ${escTgMd(e.week || '-')}*`,
+        `*[FOREX | Habel (AJ)] Hasil Transaksi — Pekan ${escTgMd(e.week || '-')}*`,
         `Posisi: *${escTgMd(e.action)} ${escTgMd(e.pair)}* (${escTgMd(st.exit_reason || '-')})`,
         `Harga: ${st.px_in} -> ${st.px_out}`,
         `Hasil: *${fmtR(st.r_net_1x)}* (normal) | *${fmtR(st.r_net_2x)}* (biaya 2x)`,

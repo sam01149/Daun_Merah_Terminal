@@ -97,7 +97,7 @@ test('evaluateGoldieTick: V2 C5_KEEP_RSI larang NY/RSI solo, izinkan saat EMA ak
   assert.ok(nySig);
   assert.equal(nySig.maxHoldH, 16);
   assert.ok(res1.messages.length >= 1);
-  assert.ok(res1.messages[0].includes('GOLDIE v3.11 SINYAL'));
+  assert.ok(res1.messages[0].includes('[EMAS | GOLDIE v3.11 SINYAL - XAU/USD]'));
   assert.ok(res1.messages[0].includes('Slot aktif: 2/3 (2.0R terbuka)'));
   assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(res1.messages[0]), 'Pesan Telegram dilarang berisi emoji');
 

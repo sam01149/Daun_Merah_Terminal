@@ -11,7 +11,7 @@ FORMAT   : ## Changelog Session NNN (YYYY-MM-DD) — Judul   (sesi terbaru SELAL
 Entri yang melanggar = salah tempat, wajib dipindah.
 ```
 
-> **Last updated:** 2026-12-25 (Session 533 — Terapkan perbaikan audit S532: Habel paritas, Goldie V2, Kain komisi/CADJPY/shadow, _cb_rates)
+> **Last updated:** 2026-12-25 (Session 534 — Integrasi Kripto TRINITY 2-mesin Cryptonian G1 + Anchor O1 Carry tanpa PAXG & penyeragaman prefix Telegram kelas aset)
 > **Branch:** main — semua perubahan deployed ke production
 > **Working directory:** `c:\Users\sam\Documents\kerja\Daun_Merah`
 > **Struktur dokumentasi:** mulai dari [peta dokumentasi](README.md); semua file `daun_merah*.md` berada di folder ini (dipindah dari root). Referensi khusus: [daun_merah_ai.md](daun_merah_ai.md) (pemakaian AI: fitur, provider, limit, estimasi frekuensi) dan [daun_merah_vendor.md](daun_merah_vendor.md) (inventaris vendor/layanan eksternal).
@@ -19,6 +19,23 @@ Entri yang melanggar = salah tempat, wajib dipindah.
 **Kebijakan Status Sistem (keputusan user 2026-12-25):** Seluruh sistem mesin sinyal (Kain `E2_20_60_V2`, Habel `PLAN_AJ_QUIET_V1`, dan Goldie `v3.11`) **masih digunakan murni sebagai referensi untuk trading manual** dan **belum boleh dipercaya untuk memegang uang riil / auto-trading otomatis**. Pengelolaan korelasi USD lintas mesin dan proporsi sizing diserahkan pada kesadaran manusia saat entry manual.
 
 **Catatan riset S365:** evaluasi set lima pair AATAS menyimpulkan pair saat ini sudah cukup untuk fase asisten entry. Perluas pair hanya setelah outcome bersih per pair dan kualitas sumber harga cukup; rinciannya di `professional_llm_trader/riset.md` S365.
+
+## Changelog Session 534 (2026-12-25) — Integrasi Kripto TRINITY (Cryptonian G1 + Anchor O1) & Prefix Telegram Multi-Aset
+
+**Keputusan pengguna.** Mengintegrasikan 2 mesin kripto dari `Daun_Merah_Crypto` (`CRYPTONIAN_G1` dan `ANCHOR_O1_CARRY`) ke dashboard `dev-auto-entry.html` dalam mode **`PAPER_ONLY`** terisolasi. **`PAXGUSDT` / emas kripto sengaja ditolak** agar tidak menggandakan eksposur emas dengan `Goldie (XAU/USD)`. Telegram boleh tetap satu grup/chat dengan penanda teks tegas per kelas aset (tanpa emoji).
+
+- **Adapter & API (`api/_crypto_trinity.js`, `api/admin.js`):**
+  - Menambahkan modul internal `api/_crypto_trinity.js` (0 slot tambahan Vercel Hobby, tetap 12/12) yang di-route melalui `?action=crypto_trinity` (`op=status|ingest|settle|seed_paper`, auth wajib `x-cron-secret`/`x-admin-secret`).
+  - Validasi kontrak ketat: whitelist `CRYPTONIAN_G1` & `ANCHOR_O1_CARRY`, tolak `PAXG_SPOT`/`PAXGUSDT`/`XAUTUSDT`, wajib `hard SL` dan arah SL valid untuk `CRYPTONIAN_G1`, wajib `LONG_SPOT_SHORT_PERP` untuk `ANCHOR_O1_CARRY`, wajib `0 < weight <= 1.0` (nol utang), integritas `SHA-256` kanonis, mutex Lua token-check, idempotensi `signal_id`, dan paksa `mode: 'PAPER_ONLY'`.
+  - Redis terpisah: `crypto_trinity:ledger:v1`, `crypto_trinity:state:v1`, `crypto_trinity:lock:v1` (terdaftar di `KEY_REGISTRY`, terisolasi penuh dari `setup_log_auto:v1`).
+  - Menyertakan metadata acuan backtest terverifikasi dari `Daun_Merah_Crypto/.cache/al-crypto/` (`round9_orthogonal.json` & `round10_trinity.json`, `2022-07-01..2026-12-18`, `M=68`) sebagai konteks historis terpisah dari hasil forward live, serta seed eksplisit (`op=seed_paper`) untuk snapshot awal `paper/signals.csv` (`2026-12-14 SELL LINKUSDT`, bobot `0.0916`).
+- **Penyeragaman prefix Telegram (tanpa emoji, legacy Markdown):**
+  - `vps/daemon.js`: `[FOREX | Kain (E2 V2)]` dan `[FOREX | Habel (AJ)]`.
+  - `api/_goldie.js` & `api/admin.js`: `[EMAS | GOLDIE ... - XAU/USD]`.
+  - `api/_crypto_trinity.js`: `[KRIPTO | CRYPTONIAN G1]` dan `[KRIPTO | ANCHOR O1]`.
+- **Dashboard (`dev-auto-entry.html`):**
+  - Menambahkan navigasi cepat `Kripto (TRINITY)`, ringkasan lintas aset di `aatasDualOverview`, serta panel `Mesin 4 — Kripto TRINITY (Cryptonian G1 + Anchor O1, tanpa PAXG)` (`aatasCryptoSummary`, `aatasCryptoPriors`, `aatasCryptoActive`, `aatasCryptoHistory`).
+- **Verifikasi:** Menambahkan `test/crypto_trinity.test.js` dan memperbarui assertion prefix di `test/aatas_det_engine.test.js`, `test/aatas_aj_engine.test.js`, dan `test/goldie.test.js`. `npm test` **1818/1818 hijau**.
 
 ## Changelog Session 533 (2026-12-25) — Implementasi Perbaikan Audit & Re-backtest S532
 

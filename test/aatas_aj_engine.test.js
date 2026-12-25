@@ -159,7 +159,7 @@ test('handleAatasAj: auth 401, status, seed_macro, dan formatter Telegram [Habel
         hash: 'abcdef1234567890',
       },
     });
-    assert.ok(msg.includes('[Habel (AJ)]'));
+    assert.ok(msg.includes('[FOREX | Habel (AJ)]'));
     assert.ok(msg.includes('BUY EURUSD'));
     assert.ok(msg.includes('Stop-Loss'));
     assert.ok(msg.includes('Take-Profit'));

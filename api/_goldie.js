@@ -312,7 +312,7 @@ function formatSignalTelegram(sig, trend, nowSec, activeCount = 1) {
     ? `${sig.tp.toFixed(2)} (RR 1:${sig.rr.toFixed(1)} | 1:1 di ${oneR.toFixed(2)})`
     : `${sig.exitPlan} (1:1 di ${oneR.toFixed(2)})`;
   return [
-    '*[GOLDIE v3.11 SINYAL - XAU/USD]*',
+    '*[EMAS | GOLDIE v3.11 SINYAL - XAU/USD]*',
     `Arah: *${dir}* | Mesin: ${sig.name}`,
     `Harga: ${sig.openPx.toFixed(2)}`,
     `SL: ${sig.sl.toFixed(2)} ($${sig.slDist.toFixed(1)} / ${slPips} pips)`,
@@ -347,13 +347,13 @@ function processBarExitsAndTrail(nextSlots, bar1, nextBarOpenPx, evalBarEpoch, a
         const fillPx = gapSl ? round2(bar1.o) : slot.sl;
         closedTrades.push(buildSettledEntry(slot, fillPx, evalBarEpoch, reason, { gapSl }));
         const gapTag = gapSl ? ' (gap-SL)' : '';
-        messages.push(`*[GOLDIE INFO - XAU/USD]*\nBUY (${slot.name}) menyentuh batas ${reason} virtual ${fillPx.toFixed(2)}${gapTag}. Sinyal selesai.\nWaktu: ${wibClockFromSec(nowSec)} WIB`);
+        messages.push(`*[EMAS | GOLDIE INFO - XAU/USD]*\nBUY (${slot.name}) menyentuh batas ${reason} virtual ${fillPx.toFixed(2)}${gapTag}. Sinyal selesai.\nWaktu: ${wibClockFromSec(nowSec)} WIB`);
         nextSlots[key] = null;
         continue;
       }
       if (slot.tp && bar1.h >= slot.tp) {
         closedTrades.push(buildSettledEntry(slot, slot.tp, evalBarEpoch, 'TP'));
-        messages.push(`*[GOLDIE INFO - XAU/USD]*\nBUY (${slot.name}) mencapai target TP ${slot.tp.toFixed(2)}. Sinyal selesai.\nWaktu: ${wibClockFromSec(nowSec)} WIB`);
+        messages.push(`*[EMAS | GOLDIE INFO - XAU/USD]*\nBUY (${slot.name}) mencapai target TP ${slot.tp.toFixed(2)}. Sinyal selesai.\nWaktu: ${wibClockFromSec(nowSec)} WIB`);
         nextSlots[key] = null;
         continue;
       }
@@ -364,13 +364,13 @@ function processBarExitsAndTrail(nextSlots, bar1, nextBarOpenPx, evalBarEpoch, a
         const fillPx = gapSl ? round2(bar1.o) : slot.sl;
         closedTrades.push(buildSettledEntry(slot, fillPx, evalBarEpoch, reason, { gapSl }));
         const gapTag = gapSl ? ' (gap-SL)' : '';
-        messages.push(`*[GOLDIE INFO - XAU/USD]*\nSELL (${slot.name}) menyentuh batas ${reason} virtual ${fillPx.toFixed(2)}${gapTag}. Sinyal selesai.\nWaktu: ${wibClockFromSec(nowSec)} WIB`);
+        messages.push(`*[EMAS | GOLDIE INFO - XAU/USD]*\nSELL (${slot.name}) menyentuh batas ${reason} virtual ${fillPx.toFixed(2)}${gapTag}. Sinyal selesai.\nWaktu: ${wibClockFromSec(nowSec)} WIB`);
         nextSlots[key] = null;
         continue;
       }
       if (slot.tp && bar1.l <= slot.tp) {
         closedTrades.push(buildSettledEntry(slot, slot.tp, evalBarEpoch, 'TP'));
-        messages.push(`*[GOLDIE INFO - XAU/USD]*\nSELL (${slot.name}) mencapai target TP ${slot.tp.toFixed(2)}. Sinyal selesai.\nWaktu: ${wibClockFromSec(nowSec)} WIB`);
+        messages.push(`*[EMAS | GOLDIE INFO - XAU/USD]*\nSELL (${slot.name}) mencapai target TP ${slot.tp.toFixed(2)}. Sinyal selesai.\nWaktu: ${wibClockFromSec(nowSec)} WIB`);
         nextSlots[key] = null;
         continue;
       }
@@ -379,7 +379,7 @@ function processBarExitsAndTrail(nextSlots, bar1, nextBarOpenPx, evalBarEpoch, a
     // 1b. Cek batas waktu tahan (Time-Exit)
     if (slot.maxHoldH > 0 && (evalBarEpoch - slot.openEpoch) >= slot.maxHoldH * 3600) {
       closedTrades.push(buildSettledEntry(slot, nextBarOpenPx, evalBarEpoch, 'TIME'));
-      messages.push(`*[GOLDIE KELUAR - XAU/USD]*\n${dir} (${slot.name}) sudah ${slot.maxHoldH} jam (harga ~${nextBarOpenPx.toFixed(2)}). Pertimbangkan tutup posisi.\nWaktu: ${wibClockFromSec(nowSec)} WIB`);
+      messages.push(`*[EMAS | GOLDIE KELUAR - XAU/USD]*\n${dir} (${slot.name}) sudah ${slot.maxHoldH} jam (harga ~${nextBarOpenPx.toFixed(2)}). Pertimbangkan tutup posisi.\nWaktu: ${wibClockFromSec(nowSec)} WIB`);
       nextSlots[key] = null;
       continue;
     }
@@ -393,7 +393,7 @@ function processBarExitsAndTrail(nextSlots, bar1, nextBarOpenPx, evalBarEpoch, a
           const newSl = round2(slot.peakPx - trailDist);
           if (newSl > slot.sl + 0.50) {
             slot.sl = newSl;
-            messages.push(`*[GOLDIE TRAIL - XAU/USD]*\nBUY (${slot.name}) saran geser SL ke ${newSl.toFixed(2)}.\nWaktu: ${wibClockFromSec(nowSec)} WIB`);
+            messages.push(`*[EMAS | GOLDIE TRAIL - XAU/USD]*\nBUY (${slot.name}) saran geser SL ke ${newSl.toFixed(2)}.\nWaktu: ${wibClockFromSec(nowSec)} WIB`);
           }
         }
       } else {
@@ -402,7 +402,7 @@ function processBarExitsAndTrail(nextSlots, bar1, nextBarOpenPx, evalBarEpoch, a
           const newSl = round2(slot.peakPx + trailDist);
           if (newSl < slot.sl - 0.50) {
             slot.sl = newSl;
-            messages.push(`*[GOLDIE TRAIL - XAU/USD]*\nSELL (${slot.name}) saran geser SL ke ${newSl.toFixed(2)}.\nWaktu: ${wibClockFromSec(nowSec)} WIB`);
+            messages.push(`*[EMAS | GOLDIE TRAIL - XAU/USD]*\nSELL (${slot.name}) saran geser SL ke ${newSl.toFixed(2)}.\nWaktu: ${wibClockFromSec(nowSec)} WIB`);
           }
         }
       }
