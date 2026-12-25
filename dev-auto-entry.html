@@ -235,7 +235,11 @@ body.light-theme .pairtab.active{color:var(--accent);}
 .chartbox .rsiband{position:absolute;left:0;right:56px;pointer-events:none;opacity:.12;background:#7e57c2;z-index:4;}
 .chartbox .chart-msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:10.5px;text-align:center;padding:0 16px;}
 .chartcard.noposition .chartbox{opacity:.85;}
-.chart-toolbar{display:flex;justify-content:flex-end;margin-bottom:10px;}
+.chart-toolbar{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;}
+.chart-filter-group{display:flex;gap:6px;flex-wrap:wrap;align-items:center;}
+.chart-filter-btn.active{background:var(--accent,#e11d48);color:#fff;border-color:var(--accent,#e11d48);}
+.chart-group-header{grid-column:1/-1;font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);padding:8px 0 2px;border-bottom:1px solid var(--border);margin-top:6px;}
+.chart-group-header:first-child{margin-top:0;}
 
 /* Auto Entry Trader: identitas Daun Merah, hierarki informasi yang lebih tenang. */
 :root{--muted:#9aa59b;--interactive:#df9589;--negative:#e28d81;--soft:rgba(232,228,217,.035);}
@@ -543,6 +547,12 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
   <!-- ── CHART POSISI ── -->
   <div class="pane" id="pane-charts" role="tabpanel" aria-labelledby="tab-charts">
     <div class="chart-toolbar">
+      <div class="chart-filter-group" id="chartAssetFilter">
+        <button type="button" class="chart-filter-btn active" data-asset="all">Semua</button>
+        <button type="button" class="chart-filter-btn" data-asset="forex">Forex</button>
+        <button type="button" class="chart-filter-btn" data-asset="emas">Emas</button>
+        <button type="button" class="chart-filter-btn" data-asset="kripto">Kripto</button>
+      </div>
       <button id="btnRefreshCharts">Refresh Semua Chart</button>
     </div>
     <div class="chartgrid" id="chartGrid"><div class="empty">Login dulu untuk memuat chart.</div></div>
@@ -3229,8 +3239,30 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
       const all = ACTIVE_FILTER_PAIRS.length ? ACTIVE_FILTER_PAIRS.map(sym => ({ symbol: sym, label: symLabel(sym) })) : PAIRS;
       pairs = all.filter(p => isChartTracked(pickChartSetup(p.symbol)));
     }
-    if (!pairs.length) { grid.innerHTML = '<div class="empty">Tidak ada posisi open/aktif di Kain (E2 V2), Habel (AJ), maupun Goldie (v3.1 XAU) saat ini.</div>'; chartsBuilt = true; return; }
-    grid.innerHTML = pairs.map(buildChartCard).join('');
+    if (!pairs.length) { grid.innerHTML = '<div class="empty">Tidak ada posisi open/aktif di Kain (E2 V2), Habel (AJ), Goldie (v3.1 XAU), maupun Kripto TRINITY saat ini.</div>'; chartsBuilt = true; return; }
+    const chartAssetGroup = (sym) => {
+      if (isCryptoChartSymbol(sym)) return 'kripto';
+      if (sym === 'GC=F' || sym === 'XAUUSD') return 'emas';
+      return 'forex';
+    };
+    const grouped = { forex: [], emas: [], kripto: [] };
+    for (const p of pairs) grouped[chartAssetGroup(p.symbol)].push(p);
+    const groupMeta = [
+      ['forex', 'Forex'],
+      ['emas', 'Emas'],
+      ['kripto', 'Kripto'],
+    ];
+    const htmlParts = [];
+    for (const [key, title] of groupMeta) {
+      const list = grouped[key];
+      if (!list.length) continue;
+      htmlParts.push(`<div class="chart-group-header" data-group="${key}">${title} (${list.length})</div>`);
+      for (const p of list) {
+        htmlParts.push(buildChartCard(p).replace('class="chartcard"', `class="chartcard" data-group="${key}"`));
+      }
+    }
+    grid.innerHTML = htmlParts.join('');
+    applyChartAssetFilter(activeChartAssetFilter);
     grid.querySelectorAll('.chart-tf').forEach(tfEl => {
       tfEl.addEventListener('click', e => {
         const btn = e.target.closest('button[data-tf]');
@@ -3260,6 +3292,35 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
     chartsBuilt = true;
     startChartPolling();
     startLiveTicks();
+  }
+  let activeChartAssetFilter = 'all';
+  function applyChartAssetFilter(group){
+    activeChartAssetFilter = group || 'all';
+    document.querySelectorAll('#chartAssetFilter .chart-filter-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.asset === activeChartAssetFilter);
+    });
+    const grid = document.getElementById('chartGrid');
+    if (!grid) return;
+    grid.querySelectorAll('[data-group]').forEach(el => {
+      const show = activeChartAssetFilter === 'all' || el.dataset.group === activeChartAssetFilter;
+      el.style.display = show ? '' : 'none';
+    });
+    // Trigger resize on newly visible charts
+    if (typeof chartState === 'object') {
+      Object.values(chartState).forEach(st => {
+        if (st && st.chart && st.chart.timeScale) {
+          try { st.chart.timeScale().fitContent(); } catch (_) {}
+        }
+      });
+    }
+  }
+  const filterWrap = document.getElementById('chartAssetFilter');
+  if (filterWrap) {
+    filterWrap.addEventListener('click', e => {
+      const btn = e.target.closest('button[data-asset]');
+      if (!btn) return;
+      applyChartAssetFilter(btn.dataset.asset);
+    });
   }
   document.getElementById('btnRefreshCharts').addEventListener('click', () => { chartsBuilt = false; ensureChartsBuilt(); });
 

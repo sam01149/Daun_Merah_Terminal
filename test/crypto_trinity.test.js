@@ -249,6 +249,8 @@ test('dev-auto-entry.html: memuat panel Kripto TRINITY (tanpa PAXG) & chart posi
   assert.ok(html.includes('PAXG'));
   assert.ok(html.includes('fetchBinanceCryptoCandles'));
   assert.ok(html.includes('isCryptoChartSymbol'));
+  assert.ok(html.includes('chartAssetFilter'));
+  assert.ok(html.includes('chart-group-header'));
 });
 
 test('evaluateTrinityTick: BEP move, hard SL settle, rem BTC harian, dan alert funding Anchor', () => {
