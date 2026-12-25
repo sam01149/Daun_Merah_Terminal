@@ -24,6 +24,63 @@ Entri yang melanggar = salah tempat, wajib dipindah.
 
 ## Riset Aktif
 
+### [2026-12-25] Re-backtest audit celah Kain, Habel, dan Goldie (Referensi Manual Only)
+
+**Kebijakan pengguna (mutlak).** Semua sistem (Kain `E2_20_60_V2`, Habel `PLAN_AJ_QUIET_V1`, Goldie `v3.11`) **masih digunakan hanya sebagai referensi untuk trading manual** dan **belum boleh dipercaya untuk memegang uang/auto-trading**. Korelasi USD dan sizing risiko lintas mesin ditangani kesadaran manusia saat entry manual, bukan kode portofolio otomatis. Tidak ada perubahan kode produksi pada sesi ini.
+
+**Skrip & data lokal (gitignored):** `scratch/rebacktest_kain_audit.py` (`.cache/aatas-jalur2/audit_v2/report.json`, `.cache/quiet-anchor/h1/aligned-v1/*.csv.gz`, `.cache/aatas-mifx-terms-20261212.json`), `scratch/rebacktest_habel_audit.py` (`.cache/aatas-aj-exness/final/` 139 file tick/path), `scratch/rebacktest_goldie_audit.py` (MT5 Exness 6Y Spot `XAUUSD`, `.cache/goldie-research/paxg_h1.json`, `.cache/goldie-research/gcf_h1.json`).
+
+#### 1. Kain (`E2_20_60_V2`, `score_spread >= 2.0`, `n = 375`, 2016–2026)
+
+- **Bug komisi `0.0001` tidak dikali `mult` pada stres 2x:** Rebuilt 1x `+22,72R` (identik `report.json`), Rebuilt 2x buggy `+19,72R` (identik `report.json`), **Rebuilt 2x FIXED `+18,00R`** (selisih `-1,717R`, MaxDD `7,74R → 8,04R`, DSR(42) `0,294 → 0,246`).
+- **Dampak `CADJPY`:** Dari 92 issue di `report.json`, **60 pekan** ditolak karena `'cost CADJPY'` (tidak ada di `MIFX_TERMS`).
+- **Uji Hard SL & Filter Gap Senin (Biaya 2x FIXED, gap-fill aktif):**
+
+| Konfigurasi | n | WR% | Net 2x | MaxDD | Net/DD | Dev (≤21) | OOS (≥22) | Thn+ | Worst | DSR(42) | p (vs Base) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Base (No SL, No GapF) | 375 | 56,0 | +18,00R | 8,04R | 2,24 | +5,12R | +12,88R | 7/11 | −4,27R | 0,246 | 1,000 |
+| SL 0,45R | 375 | 52,3 | +20,09R | **4,04R** | **4,97** | +6,33R | +13,76R | 7/11 | **−1,62R** | 0,396 | 0,369 |
+| SL 0,50R | 375 | 53,1 | +20,19R | 4,44R | 4,55 | +7,42R | +12,77R | 7/11 | −2,04R | 0,385 | 0,343 |
+| SL 0,75R (Disaster) | 375 | 55,5 | +17,89R | 5,37R | 3,33 | +7,88R | +10,01R | 7/11 | −2,66R | 0,266 | 0,509 |
+| SL 0,45R + Gap ≤ +0,20R | 289 | 55,0 | +22,03R | 4,32R | 5,10 | +7,54R | +14,50R | **8/11** | −1,80R | **0,639** | 0,311 |
+| SL 0,45R + Gap ≤ +0,20R +0,02s | 289 | 55,0 | +20,31R | 4,74R | 4,28 | +6,34R | +13,98R | 8/11 | −1,99R | 0,547 | 0,393 |
+| No SL + Gap ≤ +0,30R | 325 | 58,5 | **+26,97R** | 5,13R | 5,26 | +13,30R | +13,67R | — | — | 0,637 | **0,039** |
+
+- **Kesimpulan Kain:** Manfaat paling nyata dari Hard SL (`0,45R–0,50R`) bukan lonjakan profit (p=0,34–0,37 tidak signifikan di 5%), melainkan **pemotongan MaxDD separuh (`8,04R → 4,04R`) dan tahun terburuk (`−4,27R → −1,62R`)**. Filter gap Senin membantu stabilitas Dev/OOS, tetapi `DSR(42)` tetap jauh di bawah `0,95` (`0,246–0,688`) → tetap referensi manual / paper-only.
+
+#### 2. Habel (`PLAN_AJ_QUIET_V1`, 139 file tick/path Exness 2016–2026)
+
+Pembanding resmi Exness `35doublecandidate`: `n = 71`, Net `+16,60R`, DD `2,20R`.
+
+| Populasi & Konfigurasi | n (skip) | WR% | Net R | MaxDD | Net/DD | <2022 | ≥2022 | SL / TP / Time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pop A (`71` resmi) — BUGGY_PROD 2x (08NY direct, exactSL, noSwap) | 71 (0) | 60,6 | +15,20R | 2,24R | 6,79 | +8,17R | +7,04R | 6 / 8 / 57 |
+| Pop A (`71` resmi) — FIXED_H1 2x (trig+09NY, gapSL, +swap) | 57 (14) | 52,6 | +10,53R | 2,18R | 4,83 | +6,12R | +4,41R | 3 / 7 / 47 |
+| Pop A (`71` resmi) — FIXED_TICK 2x (trig+09NY, tickSL, +swap) | 57 (14) | 56,1 | +11,37R | **2,09R** | 5,43 | +6,34R | +5,03R | 3 / 6 / 48 |
+| Pop B (`134` semua kandidat) — BUGGY_PROD 2x | 131 (0) | 49,6 | +8,48R | 4,23R | 2,01 | +3,91R | +4,57R | 17 / 11 / 103 |
+| Pop B (`134` semua kandidat) — FIXED_H1 2x (gapSL, +swap) | 117 (15) | 45,3 | +1,43R | 7,24R | 0,20 | +1,68R | −0,24R | 14 / 9 / 94 |
+| Pop B (`134` semua kandidat) — FIXED_TICK 2x (tickSL, +swap) | 117 (15) | 47,9 | +2,76R | 7,42R | 0,37 | +1,86R | +0,90R | 16 / 8 / 93 |
+
+- **Kesimpulan Habel:** Bahkan setelah penalti penuh (gap/tick SL + estimasi swap inap + stres 2x), `Pop A` tetap stabil lintas rezim (9/11 tahun positif: 2017 `−0,58R`, 2022 `−0,92R`; MaxDD `~2,09R`). Namun pada `Pop B` (saat filter berita/09:00 NY tidak bekerja ketat), edge hancur (`+1,43R`–`+2,76R`, DD `7,24R–7,42R`). Memperbaiki paritas `settleAjTrade` (`trigger_price`, aturan 09:00 NY, gap-SL, swap) dan snapshot FF pekan lalu untuk `policyReleases` mutlak wajib agar ledger forward mencerminkan strategi asli.
+
+#### 3. Goldie (`XAU/USD` H1, stres `$0,40/oz` + swap `$0,15/malam` + gap-through SL)
+
+Temuan kritis baru dari uji silang **Exness 6Y Spot** (data broker riil 2021–2026) yang mengoreksi kesimpulan awal `GC=F`/`PAXG`/`TD`:
+- `RSI2 Turn` **tidak rugi** pada Exness 6Y Spot (`+75,6R` terisolasi: IS `+44,2R`, OOS `+31,4R`, R/DD `3,29`), berbeda dari `GC=F`/`PAXG`/`TD` (`−7,27R` gabungan).
+- Saat `RSI2 Turn` **dibatasi hanya boleh masuk jika `EMA20` aktif searah (`ema_only_solo=True`)**, varian **`V2: C5_KEEP_RSI` mengalahkan `V1: C5 (NoRSI)` dalam Net R di 3/3 sumber data panjang**:
+
+| Varian (semua G1 Close, Stress+Swap+Gap-SL) | Exness 6Y Spot (2021–2026) | PAXG 6,3Y (2020–2026) | GC=F 2,3Y (2024–2026) |
+| --- | --- | --- | --- |
+| `V0: Prod v3.11` (RSI+EMA2,5+NY8, all solo) | +216,9R / DD 42,1R / R/DD 5,15 | +32,4R / DD 152,7R / R/DD 0,21 | +76,3R / DD 42,1R / R/DD 1,81 |
+| `V1: C5` (NoRSI+EMA3,0+NY16+SoloEMA) | +199,2R / DD **28,8R** / R/DD **6,91** | +86,6R / DD 133,8R / R/DD 0,65 | +113,0R / DD **28,7R** / R/DD **3,94** |
+| **`V2: C5_KEEP_RSI`** (RSI+EMA3,0+NY16+SoloEMA) | **+271,4R** / DD 40,3R / R/DD **6,73** | **+111,1R** / DD 132,6R / R/DD **0,84** | **+115,0R** / DD 38,2R / R/DD 3,01 |
+| `V4: DEF_KEEP_RSI` (RSI+EMA3,0+NY8+SoloEMA) | +249,1R / DD 37,9R / R/DD 6,57 | +82,0R / DD **102,1R** / R/DD 0,80 | +84,0R / DD 42,2R / R/DD 1,99 |
+| `V5: SOLO_ONLY` (RSI+EMA2,5+NY8+SoloEMA) | +233,0R / DD 36,1R / R/DD 6,46 | +55,6R / DD 110,9R / R/DD 0,50 | +71,6R / DD 46,6R / R/DD 1,54 |
+
+- **Tahunan Exness 6Y (`V2: C5_KEEP_RSI`):** 2021 `−15,2R`, 2022 `+21,7R`, 2023 `+34,2R`, 2024 `+64,7R`, 2025 `+81,2R`, 2026 `+84,7R` (IS 21–24 `+105,4R` vs `V1` `+72,4R`; OOS 25–26 `+166,0R` vs `V1` `+126,9R`).
+- **Trade-off NY 8j vs 16j:** Di Exness 6Y IS (2021–2024), `NY 8j` terisolasi (`+59,9R`, DD `13,6R`, R/DD `4,41`) mengalahkan `NY 16j` (`+55,5R`, DD `22,3R`, R/DD `2,49`). `NY 16j` baru melonjak di bull run 2025–2026 (`+97,0R` vs `+51,4R`).
+- **Pilihan strategi Goldie:** `V2 (C5_KEEP_RSI)` = profit terbesar di 3/3 sumber; `V1 (C5 NoRSI)` = MaxDD paling rendah & R/DD sedikit lebih tinggi di Exness/GC=F; `V4 (DEF_KEEP_RSI)` = paling defensif terhadap sideways sambil mempertahankan RSI2 sebagai konfirmasi.
+
 ### [2026-12-24] Riset mendalam Goldie v3.1 XAU/USD — profitabilitas dan kepastian keputusan
 
 **Pertanyaan.** Mesin mana yang benar-benar menambah edge Goldie v3.1, mesin mana yang tidak, dan perubahan apa yang menaikkan profitabilitas serta kualitas keputusan tanpa menambah lapisan baru? Tidak ada perubahan kode aplikasi dalam riset ini.

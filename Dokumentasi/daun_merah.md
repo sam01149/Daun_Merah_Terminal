@@ -11,12 +11,19 @@ FORMAT   : ## Changelog Session NNN (YYYY-MM-DD) — Judul   (sesi terbaru SELAL
 Entri yang melanggar = salah tempat, wajib dipindah.
 ```
 
-> **Last updated:** 2026-12-24 (Session 531 — Goldie v3.11 Tahap 1: G1 Close, replay bar terlewat, gap-through SL, swap inap, label Pra-NY 19WIB)
+> **Last updated:** 2026-12-25 (Session 532 — Kebijakan Referensi Manual Only & Re-backtest audit Kain, Habel, Goldie)
 > **Branch:** main — semua perubahan deployed ke production
 > **Working directory:** `c:\Users\sam\Documents\kerja\Daun_Merah`
 > **Struktur dokumentasi:** mulai dari [peta dokumentasi](README.md); semua file `daun_merah*.md` berada di folder ini (dipindah dari root). Referensi khusus: [daun_merah_ai.md](daun_merah_ai.md) (pemakaian AI: fitur, provider, limit, estimasi frekuensi) dan [daun_merah_vendor.md](daun_merah_vendor.md) (inventaris vendor/layanan eksternal).
 
+**Kebijakan Status Sistem (keputusan user 2026-12-25):** Seluruh sistem mesin sinyal (Kain `E2_20_60_V2`, Habel `PLAN_AJ_QUIET_V1`, dan Goldie `v3.11`) **masih digunakan murni sebagai referensi untuk trading manual** dan **belum boleh dipercaya untuk memegang uang riil / auto-trading otomatis**. Pengelolaan korelasi USD lintas mesin dan proporsi sizing diserahkan pada kesadaran manusia saat entry manual.
+
 **Catatan riset S365:** evaluasi set lima pair AATAS menyimpulkan pair saat ini sudah cukup untuk fase asisten entry. Perluas pair hanya setelah outcome bersih per pair dan kualitas sumber harga cukup; rinciannya di `professional_llm_trader/riset.md` S365.
+
+## Changelog Session 532 (2026-12-25) — Pencatatan Status Manual-Only & Re-backtest Audit Celah
+
+- Mencatat kebijakan pengguna bahwa seluruh sistem sinyal (Kain, Habel, Goldie) hanya sebagai referensi trading manual dan belum dipercaya memegang uang riil.
+- Menjalankan backtest ulang menyeluruh untuk ketiga mesin terhadap seluruh celah audit (komisi `mult`, `CADJPY`, SL/gap Kain; paritas `trigger_price`/09:00 NY/gap-SL/swap Habel pada 139 file tick Exness; perbandingan `V0`/`V1 C5`/`V2 C5_KEEP_RSI`/`V4 DEF_KEEP_RSI` Goldie pada Exness 6Y Spot, PAXG 6,3Y, dan GC=F 2,3Y). Tidak ada perubahan kode produksi. Rincian lengkap tabel dan kesimpulan tercatat di [daun_merah_riset.md](daun_merah_riset.md).
 
 ## Changelog Session 531 (2026-12-24) — Goldie v3.1 Signal-Only XAU/USD (Vercel + cron-job.org)
 
