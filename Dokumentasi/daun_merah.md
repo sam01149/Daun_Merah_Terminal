@@ -35,7 +35,12 @@ Entri yang melanggar = salah tempat, wajib dipindah.
   - `api/_crypto_trinity.js`: `[KRIPTO | CRYPTONIAN G1]` dan `[KRIPTO | ANCHOR O1]`.
 - **Dashboard (`dev-auto-entry.html`):**
   - Menambahkan navigasi cepat `Kripto (TRINITY)`, ringkasan lintas aset di `aatasDualOverview`, serta panel `Mesin 4 — Kripto TRINITY (Cryptonian G1 + Anchor O1, tanpa PAXG)` (`aatasCryptoSummary`, `aatasCryptoPriors`, `aatasCryptoActive`, `aatasCryptoHistory`).
-- **Verifikasi:** Menambahkan `test/crypto_trinity.test.js` dan memperbarui assertion prefix di `test/aatas_det_engine.test.js`, `test/aatas_aj_engine.test.js`, dan `test/goldie.test.js`. `npm test` **1818/1818 hijau**.
+- **Monitor Real-Time 24/7 Gratis (`op=tick` di `api/_crypto_trinity.js`):**
+  - Endpoint `GET /api/admin?action=crypto_trinity&op=tick[&dry_run=1][&test_notify=1]` (cocok dipicu `cron-job.org` gratis tiap 5 menit 24/7, nol biaya Railway, nol slot Vercel baru).
+  - Sumber data publik tanpa API key yang terverifikasi HTTP 200: harga Spot + klines harian BTC (`SMA50`/`SMA100`/`0,985*SMA100`) dari `data-api.binance.vision`; funding rate tahunan mencoba `fapi.binance.com` lalu otomatis fallback ke `api.hyperliquid.xyz/info` (`metaAndAssetCtxs`).
+  - Memantau real-time: Hard SL auto-settle (`CRYPTONIAN_G1`), geser BEP ke entry, peringatan rem BTC harian (`BTC < 0,985*SMA100`), dan peringatan funding `ANCHOR_O1_CARRY < +3%/th` (dedup 1x/hari UTC).
+  - Panel `aatasCryptoSummary` menampilkan `BTC Live / Rem SMA100` dan waktu tick terakhir.
+- **Verifikasi:** Menambahkan `test/crypto_trinity.test.js` (6/6 hijau termasuk tes BEP/SL/dedup funding/fallback Hyperliquid) dan memperbarui assertion prefix di `test/aatas_det_engine.test.js`, `test/aatas_aj_engine.test.js`, dan `test/goldie.test.js`. `npm test` **1818/1818 hijau** (sebelum penambahan 2 tes tick; tes baru 6/6 hijau).
 
 ## Changelog Session 533 (2026-12-25) — Implementasi Perbaikan Audit & Re-backtest S532
 

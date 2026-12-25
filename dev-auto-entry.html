@@ -1635,15 +1635,18 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
     const fmtPct = (v) => (v == null ? '-' : `${Number(v) >= 0 ? '+' : ''}${Number(v).toFixed(2)}%`);
     const st = json.stats || {};
     const state = json.state || {};
-    const lastIng = state.last_ingest_utc ? fmtTs(state.last_ingest_utc) : 'Belum ada ingest';
+    const lastIng = state.last_tick_utc ? `Tick ${fmtTs(state.last_tick_utc)}` : (state.last_ingest_utc ? fmtTs(state.last_ingest_utc) : 'Belum ada tick');
     const wrTxt = st.win_rate_2x != null ? `${st.win_rate_2x}%` : '-';
+    const btcLive = state.live_prices && state.live_prices.BTCUSDT ? `$${Number(state.live_prices.BTCUSDT).toLocaleString('en-US')}` : '-';
+    const killTxt = state.btc_kill_level != null ? `$${Number(state.btc_kill_level).toLocaleString('en-US')}` : '-';
 
     sumEl.innerHTML = [
       statBlock('Mode & Kebijakan', `${json.mode || 'PAPER_ONLY'} · PAXG Dikeluarkan`, 'green'),
+      statBlock('BTC Live / Rem SMA100', `${btcLive} / ${killTxt}`),
       statBlock('Kas Aktif / Batas', `${((st.total_active_weight || 0) * 100).toFixed(1)}% / 100%`, st.cash_cap_ok === false ? 'red' : 'green'),
       statBlock('Selesai / Progres', `${st.settled_count || 0}/${st.target_n || 100} (Win 2x: ${wrTxt})`),
       statBlock('Net Maker / Stres 2x', `${fmtPct(st.net_pct_maker)} / ${fmtPct(st.net_pct_stress_2x)}`, (st.net_pct_stress_2x || 0) > 0 ? 'green' : (st.net_pct_stress_2x || 0) < 0 ? 'red' : ''),
-      statBlock('MaxDD Live / Ingest', `${fmtPct(st.max_dd_pct_2x)} · ${lastIng}`),
+      statBlock('MaxDD Live / Status', `${fmtPct(st.max_dd_pct_2x)} · ${lastIng}`),
     ].join('');
 
     const engPriors = json.priors && json.priors.engines ? Object.entries(json.priors.engines) : [];

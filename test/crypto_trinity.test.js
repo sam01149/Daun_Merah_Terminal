@@ -248,3 +248,82 @@ test('dev-auto-entry.html: memuat panel Kripto TRINITY (tanpa PAXG)', () => {
   assert.ok(html.includes('Anchor O1'));
   assert.ok(html.includes('PAXG'));
 });
+
+test('evaluateTrinityTick: BEP move, hard SL settle, rem BTC harian, dan alert funding Anchor', () => {
+  const g1Buy = makeSignedSignal({
+    signal_id: 'tri_tick_g1_bep',
+    symbol: 'BTCUSDT',
+    side: 'BUY',
+    entry: 50000,
+    sl: 48000,
+    bep: 51000,
+    weight: 0.30,
+  });
+  const o1 = makeSignedSignal({
+    engine: 'ANCHOR_O1_CARRY',
+    signal_id: 'tri_tick_o1_lowfund',
+    symbol: 'ETHUSDT',
+    venue: 'BINANCE_DELTA_NEUTRAL',
+    side: 'LONG_SPOT_SHORT_PERP',
+    entry: 3000,
+    sl: null,
+    bep: null,
+    weight: 0.30,
+    funding_apr_7d: 12.0,
+  });
+
+  // Tick 1: BTC naik ke 51200 -> BEP terpicu, SL digeser ke 50000; ETH funding turun ke 1.2%/th -> alert
+  const t1 = ct.evaluateTrinityTick({
+    ledger: { entries: [g1Buy, o1] },
+    state: {},
+    liveSpot: { prices: { BTCUSDT: 51200, ETHUSDT: 3010 }, btc_price: 51200, btc_sma100: 50000, btc_kill_level: 49250 },
+    fundingApr: { ETHUSDT: 1.2 },
+    fundingSource: 'hyperliquid',
+    nowIso: '2026-12-25T14:00:00Z',
+  });
+  assert.equal(t1.bep_move_count, 1);
+  assert.equal(t1.closed_count, 0);
+  const moved = t1.ledger.entries.find((e) => e.signal_id === 'tri_tick_g1_bep');
+  assert.equal(moved.sl, 50000);
+  assert.equal(moved.bep_triggered, true);
+  assert.ok(t1.messages.some((m) => m.includes('Geser BEP')));
+  assert.ok(t1.messages.some((m) => m.includes('Funding Rendah')));
+
+  // Tick 2: BTC turun ke 49000 -> kena BEP SL (50000) -> auto-settled
+  const t2 = ct.evaluateTrinityTick({
+    ledger: t1.ledger,
+    state: t1.state,
+    liveSpot: { prices: { BTCUSDT: 49000, ETHUSDT: 3000 }, btc_price: 49000, btc_sma100: 50000, btc_kill_level: 49250 },
+    fundingApr: { ETHUSDT: 1.0 },
+    fundingSource: 'hyperliquid',
+    nowIso: '2026-12-25T14:05:00Z',
+  });
+  assert.equal(t2.closed_count, 1);
+  const settled = t2.ledger.entries.find((e) => e.signal_id === 'tri_tick_g1_bep');
+  assert.equal(settled.status, 'SETTLED');
+  assert.equal(settled.settled.exit_reason, 'bep_sl_hit');
+  // Tidak kirim ulang warning funding di hari UTC sama (dedup)
+  assert.equal(t2.messages.filter((m) => m.includes('Funding Rendah')).length, 0);
+});
+
+test('fetchLiveFundingApr: fallback otomatis ke Hyperliquid saat Binance fapi gagal', async () => {
+  const mockFetch = async (url) => {
+    if (url.includes('fapi.binance.com')) throw new Error('geo blocked');
+    if (url.includes('api.hyperliquid.xyz')) {
+      return {
+        ok: true,
+        async json() {
+          return [
+            { universe: [{ name: 'BTC' }, { name: 'ETH' }] },
+            [{ funding: '0.00002' }, { funding: '0.00005' }],
+          ];
+        },
+      };
+    }
+    return { ok: false };
+  };
+  const res = await ct.fetchLiveFundingApr(['BTCUSDT', 'ETHUSDT'], { fetchImpl: mockFetch });
+  assert.equal(res.source, 'hyperliquid');
+  assert.ok(res.fundingApr.BTCUSDT > 0);
+  assert.ok(res.fundingApr.ETHUSDT > res.fundingApr.BTCUSDT);
+});

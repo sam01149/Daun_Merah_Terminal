@@ -9,6 +9,7 @@
 //
 // Operasi (auth wajib CRON_SECRET via x-cron-secret / x-admin-secret / x-vercel-cron):
 //   GET  ?action=crypto_trinity&op=status
+//   GET  ?action=crypto_trinity&op=tick[&dry_run=1][&test_notify=1]
 //   POST ?action=crypto_trinity&op=ingest[&notify=1]
 //   POST ?action=crypto_trinity&op=settle[&notify=1]
 //   POST ?action=crypto_trinity&op=seed_paper
@@ -145,8 +146,17 @@ function createEmptyState() {
     portfolio: PORTFOLIO_ID,
     mode: ENGINE_MODE,
     last_ingest_utc: null,
+    last_tick_utc: null,
     last_signal_id: null,
     last_regime: null,
+    live_prices: {},
+    live_funding_apr: {},
+    funding_source: null,
+    btc_sma50: null,
+    btc_sma100: null,
+    btc_kill_level: null,
+    last_btc_kill_alert_day: null,
+    funding_warn_days: {},
     updated_at: null,
   };
 }
@@ -379,6 +389,242 @@ function formatTrinityTelegram(signal, eventType = 'signal') {
   return lines.join('\n');
 }
 
+function computeSimpleMovingAverage(values, period) {
+  if (!Array.isArray(values) || values.length < period || period <= 0) return null;
+  let sum = 0;
+  for (let i = values.length - period; i < values.length; i++) {
+    const v = Number(values[i]);
+    if (!Number.isFinite(v)) return null;
+    sum += v;
+  }
+  return roundN(sum / period, 2);
+}
+
+// Ambil harga spot + SMA50/SMA100 BTC dari data-api.binance.vision (publik, gratis, bebas geo-block).
+async function fetchLiveSpotAndBtcRegime(symbols, { fetchImpl = fetch } = {}) {
+  const uniq = [...new Set(['BTCUSDT', ...(symbols || []).map((s) => String(s || '').toUpperCase()).filter(Boolean)])];
+  const prices = {};
+  let btcSma50 = null;
+  let btcSma100 = null;
+  let btcClose = null;
+
+  await Promise.all([
+    (async () => {
+      try {
+        const param = encodeURIComponent(JSON.stringify(uniq));
+        const r = await fetchImpl(`https://data-api.binance.vision/api/v3/ticker/price?symbols=${param}`, {
+          signal: AbortSignal.timeout(6000),
+        });
+        if (!r.ok) return;
+        const arr = await r.json();
+        if (Array.isArray(arr)) {
+          for (const row of arr) {
+            const px = Number(row?.price);
+            if (row?.symbol && Number.isFinite(px) && px > 0) prices[row.symbol] = roundN(px, 6);
+          }
+        }
+      } catch (_) {}
+    })(),
+    (async () => {
+      try {
+        const r = await fetchImpl('https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=105', {
+          signal: AbortSignal.timeout(6000),
+        });
+        if (!r.ok) return;
+        const arr = await r.json();
+        if (Array.isArray(arr) && arr.length >= 100) {
+          const closes = arr.map((k) => Number(k[4])).filter(Number.isFinite);
+          btcClose = closes[closes.length - 1];
+          btcSma50 = computeSimpleMovingAverage(closes, 50);
+          btcSma100 = computeSimpleMovingAverage(closes, 100);
+        }
+      } catch (_) {}
+    })(),
+  ]);
+
+  const btcKillLevel = btcSma100 != null ? roundN(0.985 * btcSma100, 2) : null;
+  return {
+    prices,
+    btc_price: prices.BTCUSDT ?? btcClose ?? null,
+    btc_sma50: btcSma50,
+    btc_sma100: btcSma100,
+    btc_kill_level: btcKillLevel,
+  };
+}
+
+// Ambil funding rate tahunan (%), coba Binance fapi dulu, otomatis fallback ke Hyperliquid (publik, gratis).
+async function fetchLiveFundingApr(symbols, { fetchImpl = fetch } = {}) {
+  const uniq = [...new Set((symbols || []).map((s) => String(s || '').toUpperCase()).filter(Boolean))];
+  if (!uniq.length) return { fundingApr: {}, source: null };
+
+  // 1) Binance USD-M Perp (mungkin geo-block di region tertentu)
+  try {
+    const r = await fetchImpl('https://fapi.binance.com/fapi/v1/premiumIndex', {
+      signal: AbortSignal.timeout(4000),
+    });
+    if (r.ok) {
+      const arr = await r.json();
+      if (Array.isArray(arr) && arr.length > 0) {
+        const out = {};
+        const wanted = new Set(uniq);
+        for (const row of arr) {
+          if (!wanted.has(row?.symbol)) continue;
+          const fr = Number(row.lastFundingRate);
+          if (Number.isFinite(fr)) out[row.symbol] = roundN(fr * 3 * 365 * 100, 2); // 8h interval -> APR %
+        }
+        if (Object.keys(out).length > 0) return { fundingApr: out, source: 'binance_fapi' };
+      }
+    }
+  } catch (_) {}
+
+  // 2) Fallback: Hyperliquid public info API (bebas geo-block, tanpa API key, funding per jam)
+  try {
+    const r = await fetchImpl('https://api.hyperliquid.xyz/info', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'metaAndAssetCtxs' }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (r.ok) {
+      const payload = await r.json();
+      const meta = Array.isArray(payload) ? payload[0] : null;
+      const ctxs = Array.isArray(payload) ? payload[1] : null;
+      if (meta && Array.isArray(meta.universe) && Array.isArray(ctxs)) {
+        const baseMap = new Map();
+        for (const sym of uniq) {
+          if (sym.endsWith('USDT')) baseMap.set(sym.slice(0, -4), sym);
+        }
+        const out = {};
+        for (let i = 0; i < meta.universe.length; i++) {
+          const name = meta.universe[i]?.name;
+          const mappedSym = baseMap.get(name);
+          if (!mappedSym) continue;
+          const fr = Number(ctxs[i]?.funding);
+          if (Number.isFinite(fr)) out[mappedSym] = roundN(fr * 24 * 365 * 100, 2); // 1h interval -> APR %
+        }
+        if (Object.keys(out).length > 0) return { fundingApr: out, source: 'hyperliquid' };
+      }
+    }
+  } catch (_) {}
+
+  return { fundingApr: {}, source: 'unavailable' };
+}
+
+// Evaluasi murni tick 24/7: cek Hard SL, geser BEP, warning BTC < 0.985*SMA100, warning funding Anchor < +3%/th.
+function evaluateTrinityTick({ ledger, state, liveSpot, fundingApr = {}, fundingSource = null, nowIso = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z') }) {
+  const curLedger = parseLedger(ledger);
+  const curState = parseState(state);
+  const prices = (liveSpot && liveSpot.prices) || {};
+  const utcDay = nowIso.slice(0, 10);
+  const messages = [];
+  const closedSignals = [];
+  const bepMoves = [];
+  let changed = false;
+
+  const nextEntries = curLedger.entries.map((entry) => {
+    if (!entry || entry.status !== 'OPEN_PROSPECTIVE') return entry;
+    const px = Number(prices[entry.symbol]);
+
+    // 1. CRYPTONIAN_G1: cek Hard SL & BEP real-time
+    if (entry.engine === 'CRYPTONIAN_G1' && Number.isFinite(px) && px > 0) {
+      const isBuy = entry.side === 'BUY';
+      const isSell = entry.side === 'SELL';
+      const hitSl = entry.sl != null && ((isBuy && px <= entry.sl) || (isSell && px >= entry.sl));
+      if (hitSl) {
+        const entryPx = Number(entry.entry);
+        const grossPct = (Number.isFinite(entryPx) && entryPx > 0)
+          ? ((isBuy ? (px - entryPx) : (entryPx - px)) / entryPx) * 100
+          : 0;
+        const settledObj = {
+          settled_utc: nowIso,
+          exit_px: roundN(px, 6),
+          exit_reason: entry.bep_triggered ? 'bep_sl_hit' : 'hard_sl_hit',
+          net_pct_maker: roundN(grossPct - 0.10, 3),     // 0.05%/sisi x 2
+          net_pct_stress_2x: roundN(grossPct - 0.40, 3), // 0.20%/sisi x 2
+        };
+        const updated = { ...entry, status: 'SETTLED', settled: settledObj };
+        closedSignals.push(updated);
+        const msg = formatTrinityTelegram(updated, 'settle');
+        if (msg) messages.push(msg);
+        changed = true;
+        return updated;
+      }
+
+      const hitBep = entry.bep != null && entry.entry != null && !entry.bep_triggered &&
+        ((isBuy && px >= entry.bep) || (isSell && px <= entry.bep));
+      if (hitBep) {
+        const updated = { ...entry, sl: roundN(entry.entry, 6), bep_triggered: true };
+        bepMoves.push(updated);
+        messages.push([
+          `*[KRIPTO | CRYPTONIAN G1] Geser BEP — ${escTgMd(entry.symbol)}*`,
+          `Mode: ${ENGINE_MODE} | Venue: ${escTgMd(entry.venue || '-')}`,
+          `Harga menyentuh BEP (${px}). SL digeser ke entry (${updated.sl}).`,
+          `Kode segel: \`${String(entry.hash || '').slice(0, 12)}\``,
+        ].join('\n'));
+        changed = true;
+        return updated;
+      }
+    }
+
+    return entry;
+  });
+
+  // 2. Cek rem BTC harian (< 0.985 * SMA100) bila ada posisi LONG G1 aktif
+  let lastBtcKillAlertDay = curState.last_btc_kill_alert_day || null;
+  const btcPx = Number(liveSpot?.btc_price);
+  const btcKill = Number(liveSpot?.btc_kill_level);
+  const hasOpenLongG1 = nextEntries.some((e) => e && e.status === 'OPEN_PROSPECTIVE' && e.engine === 'CRYPTONIAN_G1' && e.side === 'BUY');
+  if (hasOpenLongG1 && Number.isFinite(btcPx) && Number.isFinite(btcKill) && btcPx < btcKill && lastBtcKillAlertDay !== utcDay) {
+    lastBtcKillAlertDay = utcDay;
+    messages.push([
+      '*[KRIPTO | CRYPTONIAN G1] Peringatan Rem BTC Harian*',
+      `Mode: ${ENGINE_MODE} | Venue: BINANCE_USDM_PERP`,
+      `BTC ${btcPx} < batas 0,985*SMA100 (${btcKill}). Cek penutupan posisi LONG aktif saat candle harian tutup.`,
+    ].join('\n'));
+  }
+
+  // 3. Cek funding Anchor O1 (< +3%/th) — dedup 1x/hari per sinyal
+  const warnDays = { ...(curState.funding_warn_days || {}) };
+  for (const e of nextEntries) {
+    if (!e || e.status !== 'OPEN_PROSPECTIVE' || e.engine !== 'ANCHOR_O1_CARRY') continue;
+    const fApr = fundingApr[e.symbol];
+    if (fApr != null && Number.isFinite(Number(fApr)) && Number(fApr) < 3.0 && warnDays[e.signal_id] !== utcDay) {
+      warnDays[e.signal_id] = utcDay;
+      messages.push([
+        `*[KRIPTO | ANCHOR O1] Peringatan Funding Rendah — ${escTgMd(e.symbol)}*`,
+        `Mode: ${ENGINE_MODE} | Sumber: ${escTgMd(fundingSource || '-')}`,
+        `Funding tahunan saat ini ${Number(fApr) >= 0 ? '+' : ''}${Number(fApr).toFixed(2)}%/th (< +3%/th). Pertimbangkan tutup pasangan carry.`,
+      ].join('\n'));
+    }
+  }
+
+  const nextLedger = changed
+    ? { portfolio: PORTFOLIO_ID, mode: ENGINE_MODE, entries: nextEntries, updated_at: nowIso }
+    : curLedger;
+  const nextState = {
+    ...curState,
+    last_tick_utc: nowIso,
+    live_prices: prices,
+    live_funding_apr: fundingApr,
+    funding_source: fundingSource || curState.funding_source || null,
+    btc_sma50: liveSpot?.btc_sma50 ?? curState.btc_sma50 ?? null,
+    btc_sma100: liveSpot?.btc_sma100 ?? curState.btc_sma100 ?? null,
+    btc_kill_level: liveSpot?.btc_kill_level ?? curState.btc_kill_level ?? null,
+    last_btc_kill_alert_day: lastBtcKillAlertDay,
+    funding_warn_days: warnDays,
+    updated_at: nowIso,
+  };
+
+  return {
+    ledger: nextLedger,
+    ledger_changed: changed,
+    state: nextState,
+    closed_count: closedSignals.length,
+    bep_move_count: bepMoves.length,
+    messages,
+  };
+}
+
 async function acquireLock(redisCmd, lockKey = CRYPTO_LOCK_KEY, ttlSec = LOCK_TTL_SEC) {
   const token = crypto.randomUUID();
   return await redisCmd('SET', lockKey, token, 'NX', 'EX', String(ttlSec)) === 'OK' ? token : null;
@@ -393,6 +639,7 @@ async function handleCryptoTrinity(req, res, {
   isCron,
   redisCmd,
   sendTelegram = null,
+  fetchImpl = fetch,
   now = () => new Date(),
 } = {}) {
   res.setHeader('Cache-Control', 'private, no-store');
@@ -435,6 +682,89 @@ async function handleCryptoTrinity(req, res, {
       });
     } catch (e) {
       return res.status(500).json({ ok: false, error: e.message });
+    }
+  }
+
+  if (op === 'tick') {
+    const dryRun = req.query?.dry_run === '1' || req.query?.dry_run === 'true';
+    const testNotify = req.query?.test_notify === '1' || req.query?.test_notify === 'true';
+    if (testNotify) {
+      if (typeof sendTelegram === 'function') {
+        await sendTelegram(
+          `*[KRIPTO | TRINITY TEST]*\nMode: ${ENGINE_MODE}\nKoneksi tick 24/7 dan Telegram aktif.\nWaktu UTC: ${nowIso}`,
+          { logPrefix: 'crypto_trinity' }
+        );
+      }
+      return res.status(200).json({ ok: true, op: 'tick', test_notify: true, sent: typeof sendTelegram === 'function' });
+    }
+
+    const token = dryRun ? null : await acquireLock(redisCmd);
+    if (!dryRun && !token) {
+      return res.status(200).json({ ok: true, op: 'tick', skipped: true, reason: 'lock_busy' });
+    }
+    try {
+      const [rawLedger, rawState] = await Promise.all([
+        redisCmd('GET', CRYPTO_LEDGER_KEY),
+        redisCmd('GET', CRYPTO_STATE_KEY),
+      ]);
+      const ledger = parseLedger(rawLedger);
+      const state = parseState(rawState);
+      const openSymbols = ledger.entries
+        .filter((e) => e && e.status === 'OPEN_PROSPECTIVE' && e.symbol)
+        .map((e) => e.symbol);
+      const fundingSymbols = ledger.entries
+        .filter((e) => e && e.status === 'OPEN_PROSPECTIVE' && e.engine === 'ANCHOR_O1_CARRY' && e.symbol)
+        .map((e) => e.symbol);
+
+      const [liveSpot, fundingRes] = await Promise.all([
+        fetchLiveSpotAndBtcRegime(openSymbols, { fetchImpl }),
+        fetchLiveFundingApr(fundingSymbols, { fetchImpl }),
+      ]);
+
+      const evalRes = evaluateTrinityTick({
+        ledger,
+        state,
+        liveSpot,
+        fundingApr: fundingRes.fundingApr,
+        fundingSource: fundingRes.source,
+        nowIso,
+      });
+
+      if (!dryRun) {
+        const writes = [redisCmd('SET', CRYPTO_STATE_KEY, JSON.stringify(evalRes.state))];
+        if (evalRes.ledger_changed) {
+          writes.push(redisCmd('SET', CRYPTO_LEDGER_KEY, JSON.stringify(evalRes.ledger)));
+        }
+        await Promise.all(writes);
+        if (typeof sendTelegram === 'function' && evalRes.messages.length > 0) {
+          for (const msg of evalRes.messages) {
+            await sendTelegram(msg, { logPrefix: 'crypto_trinity' });
+          }
+        }
+      }
+
+      return res.status(200).json({
+        ok: true,
+        op: 'tick',
+        dry_run: dryRun,
+        timestamp_utc: nowIso,
+        btc_price: liveSpot.btc_price,
+        btc_sma50: liveSpot.btc_sma50,
+        btc_sma100: liveSpot.btc_sma100,
+        btc_kill_level: liveSpot.btc_kill_level,
+        funding_source: fundingRes.source,
+        live_prices: liveSpot.prices,
+        live_funding_apr: fundingRes.fundingApr,
+        closed_count: evalRes.closed_count,
+        bep_move_count: evalRes.bep_move_count,
+        alerts_sent: dryRun ? 0 : evalRes.messages.length,
+        alerts_preview: dryRun ? evalRes.messages : undefined,
+        stats: computeTrinityStats(evalRes.ledger),
+      });
+    } catch (e) {
+      return res.status(500).json({ ok: false, op: 'tick', error: e.message });
+    } finally {
+      if (token) await releaseLock(redisCmd, CRYPTO_LOCK_KEY, token);
     }
   }
 
@@ -629,5 +959,9 @@ module.exports = {
   formatTrinityTelegram,
   parseLedger,
   parseState,
+  computeSimpleMovingAverage,
+  fetchLiveSpotAndBtcRegime,
+  fetchLiveFundingApr,
+  evaluateTrinityTick,
   handleCryptoTrinity,
 };
