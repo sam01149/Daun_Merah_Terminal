@@ -383,3 +383,27 @@ test('scanTrinitySignals: hasilkan sinyal CRYPTONIAN_G1 dan ANCHOR_O1_CARRY vali
   const totalWt = res.candidates.reduce((a, c) => a + c.weight, 0);
   assert.ok(totalWt <= 1.0);
 });
+
+test('handleCryptoTrinity op=klines: proxy candle Binance Vision ke format {t,o,h,l,c}', async () => {
+  const redisCmd = makeMockRedis();
+  const mockFetch = async () => ({
+    ok: true,
+    async json() {
+      return [
+        [1798070400000, '2.20', '2.30', '2.15', '2.25'],
+        [1798074000000, '2.25', '2.28', '2.22', '2.247'],
+      ];
+    },
+  });
+  const r = makeRes();
+  await ct.handleCryptoTrinity(
+    { method: 'GET', query: { op: 'klines', symbol: 'NEARUSDT', tf: '1h' } },
+    r,
+    { isCron: true, redisCmd, fetchImpl: mockFetch }
+  );
+  assert.equal(r.statusCode, 200);
+  assert.equal(r.body.ok, true);
+  assert.equal(r.body.symbol, 'NEARUSDT');
+  assert.equal(r.body.candles.length, 2);
+  assert.deepEqual(r.body.candles[0], { t: 1798070400, o: 2.2, h: 2.3, l: 2.15, c: 2.25 });
+});

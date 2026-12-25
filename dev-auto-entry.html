@@ -2768,25 +2768,39 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
   async function fetchBinanceCryptoCandles(symbol, tf){
     const mapTf = { '1m': '1m', '5m': '5m', '15m': '15m', '1h': '1h', '4h': '4h', '1d': '1d' };
     const interval = mapTf[tf] || '1h';
+    // 1. Coba direct dari browser (cepat bila ISP/CORS tidak memblokir Binance Vision)
     try {
       const r = await fetch(`https://data-api.binance.vision/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=300`, {
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(3000),
       });
-      if (!r.ok) return { bars: [], error: `HTTP ${r.status} dari Binance Vision` };
-      const arr = await r.json();
-      if (!Array.isArray(arr) || !arr.length) return { bars: [], error: 'Candle Binance kosong.' };
-      const bars = arr
-        .map(k => ({
-          time: Math.floor(Number(k[0]) / 1000),
-          open: Number(k[1]),
-          high: Number(k[2]),
-          low: Number(k[3]),
-          close: Number(k[4]),
-        }))
-        .filter(b => Number.isFinite(b.time) && Number.isFinite(b.open) && Number.isFinite(b.close));
-      return { bars, stale: false, candleAgeMins: 0, liveSource: 'Binance Vision' };
+      if (r.ok) {
+        const arr = await r.json();
+        if (Array.isArray(arr) && arr.length) {
+          const bars = arr
+            .map(k => ({
+              time: Math.floor(Number(k[0]) / 1000),
+              open: Number(k[1]),
+              high: Number(k[2]),
+              low: Number(k[3]),
+              close: Number(k[4]),
+            }))
+            .filter(b => Number.isFinite(b.time) && Number.isFinite(b.open) && Number.isFinite(b.close));
+          if (bars.length) return { bars, stale: false, candleAgeMins: 0, liveSource: 'Binance Vision' };
+        }
+      }
+    } catch (_) {}
+    // 2. Fallback otomatis via proxy server Vercel (aman dari CORS/blokir ISP Indonesia)
+    try {
+      const { json, errMsg } = await api('crypto_trinity', { query: { op: 'klines', symbol, tf: interval }, silent: true });
+      if (json && json.ok && Array.isArray(json.candles) && json.candles.length) {
+        const bars = json.candles
+          .map(k => ({ time: Number(k.t), open: Number(k.o), high: Number(k.h), low: Number(k.l), close: Number(k.c) }))
+          .filter(b => Number.isFinite(b.time) && Number.isFinite(b.open) && Number.isFinite(b.close));
+        if (bars.length) return { bars, stale: false, candleAgeMins: 0, liveSource: json.source || 'Binance Vision (proxy)' };
+      }
+      return { bars: [], error: errMsg || (json && json.error) || 'Gagal memuat candle kripto via server proxy.' };
     } catch (e) {
-      return { bars: [], error: `Gagal memuat candle Binance (${e.message})` };
+      return { bars: [], error: `Gagal memuat candle kripto (${e.message})` };
     }
   }
 

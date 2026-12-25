@@ -908,6 +908,40 @@ async function handleCryptoTrinity(req, res, {
     }
   }
 
+  if (op === 'klines') {
+    if (method !== 'GET') {
+      res.setHeader('Allow', 'GET');
+      return res.status(405).json({ error: 'Method Not Allowed — op=klines hanya menerima GET' });
+    }
+    const sym = String(req.query?.symbol || '').trim().toUpperCase();
+    if (!/^[A-Z0-9]{4,20}$/.test(sym)) {
+      return res.status(400).json({ ok: false, error: `symbol tidak valid: ${sym}` });
+    }
+    const tfMap = { '1m': '1m', '5m': '5m', '15m': '15m', '1h': '1h', '4h': '4h', '1d': '1d' };
+    const interval = tfMap[String(req.query?.tf || '1h').toLowerCase()] || '1h';
+    try {
+      const r = await fetchImpl(`https://data-api.binance.vision/api/v3/klines?symbol=${encodeURIComponent(sym)}&interval=${interval}&limit=300`, {
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!r.ok) {
+        return res.status(502).json({ ok: false, error: `HTTP ${r.status} dari Binance Vision` });
+      }
+      const arr = await r.json();
+      const candles = Array.isArray(arr)
+        ? arr.map((k) => ({
+            t: Math.floor(Number(k[0]) / 1000),
+            o: Number(k[1]),
+            h: Number(k[2]),
+            l: Number(k[3]),
+            c: Number(k[4]),
+          })).filter((b) => Number.isFinite(b.t) && Number.isFinite(b.o) && Number.isFinite(b.c))
+        : [];
+      return res.status(200).json({ ok: true, symbol: sym, tf: interval, source: 'Binance Vision', candles });
+    } catch (e) {
+      return res.status(502).json({ ok: false, error: e.message });
+    }
+  }
+
   if (op === 'tick') {
     const dryRun = req.query?.dry_run === '1' || req.query?.dry_run === 'true';
     const testNotify = req.query?.test_notify === '1' || req.query?.test_notify === 'true';
