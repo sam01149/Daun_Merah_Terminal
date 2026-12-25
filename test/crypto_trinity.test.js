@@ -240,13 +240,15 @@ test('handleCryptoTrinity: auth 401, ingest idempoten, settle, stats, seed_paper
   assert.ok(rStat.body.priors.engines.ANCHOR_O1_CARRY);
 });
 
-test('dev-auto-entry.html: memuat panel Kripto TRINITY (tanpa PAXG)', () => {
+test('dev-auto-entry.html: memuat panel Kripto TRINITY (tanpa PAXG) & chart posisi kripto', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'dev-auto-entry.html'), 'utf8');
   assert.ok(html.includes('aatasCryptoSummary'));
   assert.ok(html.includes('/api/admin?action=crypto_trinity&op=status'));
   assert.ok(html.includes('CRYPTONIAN_G1') || html.includes('Cryptonian G1'));
   assert.ok(html.includes('Anchor O1'));
   assert.ok(html.includes('PAXG'));
+  assert.ok(html.includes('fetchBinanceCryptoCandles'));
+  assert.ok(html.includes('isCryptoChartSymbol'));
 });
 
 test('evaluateTrinityTick: BEP move, hard SL settle, rem BTC harian, dan alert funding Anchor', () => {

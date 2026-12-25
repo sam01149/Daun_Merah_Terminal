@@ -2394,7 +2394,41 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
         extra_meta: `SL: $${s.sl_dist ?? '-'}`,
       });
     }
+    const cryptoActive = lastCryptoJson && Array.isArray(lastCryptoJson.active_signals) ? lastCryptoJson.active_signals : [];
+    for (const s of cryptoActive) {
+      if (!s || !s.symbol) continue;
+      const entryTs = s.timestamp_utc ? Date.parse(s.timestamp_utc) : null;
+      const isAnchor = s.engine === 'ANCHOR_O1_CARRY';
+      const dir = s.side === 'SELL' ? -1 : 1;
+      const slDist = (s.entry != null && s.sl != null) ? Math.abs(Number(s.entry) - Number(s.sl)) : null;
+      out.push({
+        symbol: s.symbol,
+        label: `${s.symbol.replace(/USDT$/, '')}/USDT`,
+        engineLabel: isAnchor ? 'Anchor O1 (Carry)' : 'Cryptonian G1',
+        status: 'open',
+        isCrypto: true,
+        isCarry: isAnchor,
+        bias: isAnchor ? 'neutral' : (dir > 0 ? 'bullish' : 'bearish'),
+        dir,
+        action: isAnchor ? 'SPOT+SHORT' : (s.side || 'SELL'),
+        entry_zone: s.entry ?? null,
+        sl: s.sl ?? null,
+        tp: s.bep ?? null,
+        atr1R: slDist,
+        pipMul: 1,
+        ts: entryTs,
+        filled_t: entryTs ? Math.round(entryTs / 1000) : null,
+        horizon_text: isAnchor ? `Fund ${s.funding_apr_7d != null ? `${s.funding_apr_7d}%/th` : '-'}` : (s.sl_rule || 'SL 2x ATR'),
+        extra_meta: isAnchor
+          ? `Delta-Netral · Bobot ${(Number(s.weight || 0) * 100).toFixed(0)}%`
+          : `Bobot ${(Number(s.weight || 0) * 100).toFixed(0)}%${s.bep != null ? ` · BEP ${s.bep}` : ''}`,
+      });
+    }
     return out;
+  }
+
+  function isCryptoChartSymbol(symbol){
+    return /^[A-Z0-9]{2,12}USDT$/.test(String(symbol || ''));
   }
 
   function pickChartSetup(symbol){
@@ -2499,7 +2533,7 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
         <div class="chart-toolstack">
           <div class="chart-tf" data-symbol="${esc(symbol)}">
             ${['1m', '5m', '15m'].map(tf => {
-              const disabled = !YAHOO_TO_DERIV_SYMBOL[symbol];
+              const disabled = !YAHOO_TO_DERIV_SYMBOL[symbol] && !isCryptoChartSymbol(symbol);
               return `<button data-tf="${tf}"${disabled ? ' disabled title="Tidak ada sumber candle menit langsung untuk pair ini"' : ''}>${tf.toUpperCase()}</button>`;
             }).join('')}
             <button data-tf="1h" class="active">1H</button>
@@ -2530,6 +2564,18 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
     if (cur == null || !entries.length) { el.textContent = ''; return; }
     const entryMid = entries.reduce((a, b) => a + b, 0) / entries.length;
     const dir = st.setup.dir || (st.setup.bias === 'bearish' ? -1 : 1);
+    if (st.setup.isCrypto || isCryptoChartSymbol(symbol)) {
+      const dec = cur >= 100 ? 2 : cur >= 1 ? 4 : 5;
+      if (st.setup.isCarry) {
+        el.innerHTML = `Live: <b>$${cur.toFixed(dec)}</b> <span style="color:var(--muted)">(Delta-Netral: untung dari funding, bukan arah harga)</span>`;
+        return;
+      }
+      const pct = ((cur - entryMid) / entryMid) * 100 * dir;
+      const cls = pct >= 0 ? 'up' : 'down';
+      const rTxt = st.setup.atr1R ? ` (${((cur - entryMid) * dir / st.setup.atr1R) >= 0 ? '+' : ''}${((cur - entryMid) * dir / st.setup.atr1R).toFixed(2)}R)` : '';
+      el.innerHTML = `Live: <b class="${cls}">$${cur.toFixed(dec)} (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%${esc(rTxt)})</b>`;
+      return;
+    }
     const pipMul = st.setup.pipMul || (symbol.includes('JPY') ? 100 : 10000);
     const diff = (cur - entryMid) * dir;
     const pips = diff * pipMul;
@@ -2719,7 +2765,33 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
   // Ini penting: cache server 1H hanya disegarkan scheduler, sedangkan candle jam yang
   // sedang berjalan perlu basis live agar tick round-robin dapat memperbaruinya. Pair
   // tanpa mapping Deriv (AUD/NZD & CHF/JPY), serta 4H/1D, tetap memakai snapshot server.
+  async function fetchBinanceCryptoCandles(symbol, tf){
+    const mapTf = { '1m': '1m', '5m': '5m', '15m': '15m', '1h': '1h', '4h': '4h', '1d': '1d' };
+    const interval = mapTf[tf] || '1h';
+    try {
+      const r = await fetch(`https://data-api.binance.vision/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=300`, {
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!r.ok) return { bars: [], error: `HTTP ${r.status} dari Binance Vision` };
+      const arr = await r.json();
+      if (!Array.isArray(arr) || !arr.length) return { bars: [], error: 'Candle Binance kosong.' };
+      const bars = arr
+        .map(k => ({
+          time: Math.floor(Number(k[0]) / 1000),
+          open: Number(k[1]),
+          high: Number(k[2]),
+          low: Number(k[3]),
+          close: Number(k[4]),
+        }))
+        .filter(b => Number.isFinite(b.time) && Number.isFinite(b.open) && Number.isFinite(b.close));
+      return { bars, stale: false, candleAgeMins: 0, liveSource: 'Binance Vision' };
+    } catch (e) {
+      return { bars: [], error: `Gagal memuat candle Binance (${e.message})` };
+    }
+  }
+
   async function fetchCandlesForTf(symbol, tf){
+    if (isCryptoChartSymbol(symbol)) return fetchBinanceCryptoCandles(symbol, tf);
     if (DERIV_GRANULARITY[tf]) {
       // 1. Coba ambil langsung dari browser (cepat jika ISP tidak memblokir Deriv)
       const directBars = await fetchDerivCandlesDirect(symbol, tf);
@@ -3127,8 +3199,8 @@ if (localStorage.getItem('dm_dev_theme') === 'light') {
   async function ensureChartsBuilt(){
     const grid = document.getElementById('chartGrid');
     if (!getSecret()) { grid.innerHTML = '<div class="empty">Login dulu untuk memuat chart.</div>'; return; }
-    if (!lastDetJson && !lastAjJson && !lastGoldieJson) {
-      grid.innerHTML = '<div class="empty">Memuat posisi aktif Kain, Habel & Goldie...</div>';
+    if (!lastDetJson && !lastAjJson && !lastGoldieJson && !lastCryptoJson) {
+      grid.innerHTML = '<div class="empty">Memuat posisi aktif Kain, Habel, Goldie & Kripto TRINITY...</div>';
       await loadAatasDet().catch(() => {});
     }
     const detItems = getDetChartItems();
