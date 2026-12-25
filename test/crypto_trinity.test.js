@@ -327,3 +327,57 @@ test('fetchLiveFundingApr: fallback otomatis ke Hyperliquid saat Binance fapi ga
   assert.ok(res.fundingApr.BTCUSDT > 0);
   assert.ok(res.fundingApr.ETHUSDT > res.fundingApr.BTCUSDT);
 });
+
+test('scanTrinitySignals: hasilkan sinyal CRYPTONIAN_G1 dan ANCHOR_O1_CARRY valid dalam batas kas <= 100%', async () => {
+  const mkKlines = (start, step, n = 105) =>
+    Array.from({ length: n }, (_, i) => {
+      const c = start + step * i;
+      return [i * 86400000, String(c - 1), String(c + 2), String(c - 2), String(c)];
+    });
+  const mockFetch = async (url) => {
+    if (url.includes('fapi.binance.com')) throw new Error('blocked');
+    if (url.includes('api.hyperliquid.xyz')) {
+      return {
+        ok: true,
+        async json() {
+          return [
+            { universe: [{ name: 'BTC' }, { name: 'ETH' }, { name: 'SOL' }, { name: 'LINK' }] },
+            [
+              { funding: '0.00001' }, // ~8.76%
+              { funding: '0.00003' }, // ~26.28% -> O1 carry!
+              { funding: '0.000005' }, // ~4.38%
+              { funding: '0.00000' }, // 0%
+            ],
+          ];
+        },
+      };
+    }
+    if (url.includes('stablecoins.llama.fi')) {
+      const arr = Array.from({ length: 35 }, (_, i) => ({
+        date: i,
+        totalCirculatingUSD: { peggedUSD: 100000000000 + i * 10000000 },
+      }));
+      return { ok: true, async json() { return arr; } };
+    }
+    if (url.includes('symbol=BTCUSDT')) return { ok: true, async json() { return mkKlines(60000, -100); } };
+    if (url.includes('symbol=ETHUSDT')) return { ok: true, async json() { return mkKlines(3000, -5); } };
+    if (url.includes('symbol=SOLUSDT')) return { ok: true, async json() { return mkKlines(200, -1); } };
+    if (url.includes('symbol=LINKUSDT')) return { ok: true, async json() { return mkKlines(20, -0.1); } };
+    return { ok: false };
+  };
+
+  const res = await ct.scanTrinitySignals({
+    fetchImpl: mockFetch,
+    nowIso: '2026-12-25T14:00:00Z',
+    existingEntries: [],
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.funding_source, 'hyperliquid');
+  assert.ok(res.candidates.length >= 2);
+  const g1 = res.candidates.find((c) => c.engine === 'CRYPTONIAN_G1');
+  const o1 = res.candidates.find((c) => c.engine === 'ANCHOR_O1_CARRY');
+  assert.ok(g1 && g1.sl != null);
+  assert.ok(o1 && o1.side === 'LONG_SPOT_SHORT_PERP' && o1.funding_apr_7d > 10);
+  const totalWt = res.candidates.reduce((a, c) => a + c.weight, 0);
+  assert.ok(totalWt <= 1.0);
+});

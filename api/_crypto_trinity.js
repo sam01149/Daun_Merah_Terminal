@@ -10,6 +10,7 @@
 // Operasi (auth wajib CRON_SECRET via x-cron-secret / x-admin-secret / x-vercel-cron):
 //   GET  ?action=crypto_trinity&op=status
 //   GET  ?action=crypto_trinity&op=tick[&dry_run=1][&test_notify=1]
+//   POST ?action=crypto_trinity&op=scan[&dry_run=1][&notify=1]
 //   POST ?action=crypto_trinity&op=ingest[&notify=1]
 //   POST ?action=crypto_trinity&op=settle[&notify=1]
 //   POST ?action=crypto_trinity&op=seed_paper
@@ -27,6 +28,14 @@ const ENGINE_MODE = 'PAPER_ONLY';
 
 const ALLOWED_ENGINES = new Set(['CRYPTONIAN_G1', 'ANCHOR_O1_CARRY']);
 const REJECTED_GOLD_TOKENS = new Set(['PAXG_SPOT', 'PAXGUSDT', 'PAXG', 'XAUTUSDT', 'XAUT']);
+
+// Semesta likuid untuk scanner otomatis harian (tanpa PAXG/stablecoin).
+const SCAN_UNIVERSE = [
+  'BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'ADAUSDT',
+  'DOGEUSDT', 'AVAXUSDT', 'LINKUSDT', 'DOTUSDT', 'LTCUSDT', 'ATOMUSDT',
+  'UNIUSDT', 'AAVEUSDT', 'NEARUSDT', 'TRXUSDT', 'BCHUSDT', 'ETCUSDT',
+  'FILUSDT', 'ARBUSDT', 'OPUSDT', 'SUIUSDT', 'APTUSDT', 'INJUSDT',
+];
 
 // Prior backtest terverifikasi langsung dari Daun_Merah_Crypto/.cache/al-crypto/
 // (round9_orthogonal.json & round10_trinity.json, periode 2022-07-01 s.d. 2026-12-18, M=68).
@@ -510,6 +519,220 @@ async function fetchLiveFundingApr(symbols, { fetchImpl = fetch } = {}) {
   return { fundingApr: {}, source: 'unavailable' };
 }
 
+async function fetchStablecoinGrowth30d({ fetchImpl = fetch } = {}) {
+  try {
+    const r = await fetchImpl('https://stablecoins.llama.fi/stablecoincharts/all', {
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!r.ok) return { growth_30d_pct: null, total_usd: null };
+    const arr = await r.json();
+    if (!Array.isArray(arr) || arr.length < 32) return { growth_30d_pct: null, total_usd: null };
+    const cur = Number(arr[arr.length - 1]?.totalCirculatingUSD?.peggedUSD);
+    const prev = Number(arr[arr.length - 31]?.totalCirculatingUSD?.peggedUSD);
+    if (!Number.isFinite(cur) || !Number.isFinite(prev) || prev <= 0) {
+      return { growth_30d_pct: null, total_usd: null };
+    }
+    return { growth_30d_pct: roundN(((cur / prev) - 1) * 100, 2), total_usd: Math.round(cur) };
+  } catch (_) {
+    return { growth_30d_pct: null, total_usd: null };
+  }
+}
+
+function zscoreMap(map) {
+  const keys = Object.keys(map);
+  if (keys.length < 2) return Object.fromEntries(keys.map((k) => [k, 0]));
+  const vals = keys.map((k) => Number(map[k]));
+  const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+  const variance = vals.reduce((a, v) => a + (v - mean) ** 2, 0) / vals.length;
+  const sd = Math.sqrt(variance);
+  const out = {};
+  for (let i = 0; i < keys.length; i++) {
+    out[keys[i]] = sd > 1e-9 ? (vals[i] - mean) / sd : 0;
+  }
+  return out;
+}
+
+function computeAtr14FromKlines(klines) {
+  if (!Array.isArray(klines) || klines.length < 16) return null;
+  const trs = [];
+  for (let i = klines.length - 14; i < klines.length; i++) {
+    const h = Number(klines[i][2]);
+    const l = Number(klines[i][3]);
+    const pc = Number(klines[i - 1][4]);
+    if (![h, l, pc].every(Number.isFinite)) return null;
+    trs.push(Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc)));
+  }
+  return trs.reduce((a, b) => a + b, 0) / 14;
+}
+
+// Scanner otomatis harian untuk menghasilkan kandidat sinyal nyata CRYPTONIAN_G1 & ANCHOR_O1_CARRY.
+async function scanTrinitySignals({ fetchImpl = fetch, nowIso = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'), existingEntries = [] } = {}) {
+  const dayKey = nowIso.slice(0, 10).replace(/-/g, '');
+  const [fundingRes, stableRes, ...klineResults] = await Promise.all([
+    fetchLiveFundingApr(SCAN_UNIVERSE, { fetchImpl }),
+    fetchStablecoinGrowth30d({ fetchImpl }),
+    ...SCAN_UNIVERSE.map(async (sym) => {
+      try {
+        const r = await fetchImpl(`https://data-api.binance.vision/api/v3/klines?symbol=${sym}&interval=1d&limit=105`, {
+          signal: AbortSignal.timeout(6000),
+        });
+        if (!r.ok) return [sym, null];
+        const arr = await r.json();
+        return [sym, Array.isArray(arr) && arr.length >= 60 ? arr : null];
+      } catch (_) {
+        return [sym, null];
+      }
+    }),
+  ]);
+
+  const klinesBySym = Object.fromEntries(klineResults.filter(([, v]) => Array.isArray(v)));
+  const btcK = klinesBySym.BTCUSDT;
+  if (!btcK || btcK.length < 100) {
+    return { ok: false, reason: 'missing_btc_klines', candidates: [], regime: null };
+  }
+
+  const btcCloses = btcK.map((k) => Number(k[4]));
+  const btcPx = btcCloses[btcCloses.length - 1];
+  const btcSma50 = computeSimpleMovingAverage(btcCloses, 50);
+  const btcSma100 = computeSimpleMovingAverage(btcCloses, 100);
+  const btcAboveSma100 = btcSma100 != null && btcPx > btcSma100;
+  const squeezeGuard = stableRes.growth_30d_pct != null && btcSma50 != null &&
+    stableRes.growth_30d_pct > 2.0 && btcPx > btcSma50;
+
+  let above50 = 0;
+  let totalCoins = 0;
+  const mom14 = {};
+  const fundMap = {};
+  const closeMap = {};
+  const atrMap = {};
+
+  for (const sym of Object.keys(klinesBySym)) {
+    const k = klinesBySym[sym];
+    const closes = k.map((row) => Number(row[4]));
+    const cNow = closes[closes.length - 1];
+    const sma50 = computeSimpleMovingAverage(closes, 50);
+    if (sma50 != null) {
+      totalCoins++;
+      if (cNow > sma50) above50++;
+    }
+    if (closes.length >= 16) {
+      const cPrev = closes[closes.length - 15];
+      if (Number.isFinite(cPrev) && cPrev > 0) mom14[sym] = (cNow / cPrev) - 1;
+    }
+    const atr = computeAtr14FromKlines(k);
+    if (atr != null && atr > 0) atrMap[sym] = atr;
+    closeMap[sym] = cNow;
+    if (fundingRes.fundingApr[sym] != null) fundMap[sym] = fundingRes.fundingApr[sym];
+  }
+
+  const breadth50 = totalCoins > 0 ? roundN(above50 / totalCoins, 3) : 0;
+  const scoredSyms = Object.keys(mom14).filter((s) => fundMap[s] != null && atrMap[s] != null && s !== 'BTCUSDT');
+  const zMom = zscoreMap(Object.fromEntries(scoredSyms.map((s) => [s, mom14[s]])));
+  const zFund = zscoreMap(Object.fromEntries(scoredSyms.map((s) => [s, fundMap[s]])));
+  const ranked = scoredSyms
+    .map((sym) => ({ sym, score: zMom[sym] - zFund[sym], px: closeMap[sym], atr: atrMap[sym], fundApr: fundMap[sym] }))
+    .sort((a, b) => b.score - a.score);
+
+  const openList = (existingEntries || []).filter((e) => e && e.status === 'OPEN_PROSPECTIVE');
+  const openG1Syms = new Set(openList.filter((e) => e.engine === 'CRYPTONIAN_G1').map((e) => e.symbol));
+  const openO1Syms = new Set(openList.filter((e) => e.engine === 'ANCHOR_O1_CARRY').map((e) => e.symbol));
+  const usedWeight = openList.reduce((acc, e) => acc + (Number(e.weight) || 0), 0);
+  let freeCash = Math.max(0, 1.0 - usedWeight);
+
+  const regime = {
+    btc_price: roundN(btcPx, 2),
+    btc_sma50: btcSma50,
+    btc_sma100: btcSma100,
+    btc_kill_level: btcSma100 != null ? roundN(0.985 * btcSma100, 2) : null,
+    btc_above_sma100: btcAboveSma100,
+    breadth_50: breadth50,
+    liquid_coins: totalCoins,
+    stablecoin_30d_pct: stableRes.growth_30d_pct,
+    squeeze_guard_active: squeezeGuard,
+    funding_source: fundingRes.source,
+  };
+
+  const candidates = [];
+  // 1) CRYPTONIAN_G1: pilih 1 posisi arah terkuat bila belum ada posisi G1 aktif di koin yang sama
+  if (ranked.length > 0 && openG1Syms.size < 2 && freeCash >= 0.05) {
+    const bullMode = btcAboveSma100 && breadth50 >= 0.5;
+    const pick = bullMode ? ranked[0] : ranked[ranked.length - 1];
+    if (pick && !openG1Syms.has(pick.sym)) {
+      const side = bullMode ? 'BUY' : 'SELL';
+      const baseWt = bullMode ? 0.20 : (squeezeGuard ? 0.08 : 0.15);
+      const wt = roundN(Math.min(baseWt, freeCash), 4);
+      const slDist = 2.0 * pick.atr;
+      const sl = roundN(side === 'BUY' ? pick.px - slDist : pick.px + slDist, 6);
+      const bep = roundN(side === 'BUY' ? pick.px + pick.atr : pick.px - pick.atr, 6);
+      const raw = {
+        schema_version: '1.0',
+        source: 'Daun_Merah_Crypto',
+        source_ref: 'auto_scan_live',
+        portfolio: PORTFOLIO_ID,
+        mode: ENGINE_MODE,
+        engine: 'CRYPTONIAN_G1',
+        signal_id: `tri_${dayKey}_G1_${pick.sym}`,
+        symbol: pick.sym,
+        venue: 'BINANCE_USDM_PERP',
+        side,
+        entry: roundN(pick.px, 6),
+        sl,
+        sl_rule: '2.0x ATR14 (auto)',
+        bep,
+        tp: null,
+        weight: wt,
+        funding_apr_7d: roundN(pick.fundApr, 2),
+        regime,
+        timestamp_utc: nowIso,
+        status: 'OPEN_PROSPECTIVE',
+        settled: null,
+      };
+      raw.hash = computeSignalHash(raw);
+      candidates.push(raw);
+      freeCash = Math.max(0, freeCash - wt);
+    }
+  }
+
+  // 2) ANCHOR_O1_CARRY: pilih koin dengan funding > +10%/th (maks 3 pasang aktif total)
+  const carryPicks = Object.entries(fundingRes.fundingApr)
+    .filter(([sym, apr]) => apr > 10.0 && closeMap[sym] && !openO1Syms.has(sym) && !REJECTED_GOLD_TOKENS.has(sym))
+    .sort((a, b) => b[1] - a[1]);
+
+  let o1SlotsLeft = Math.max(0, 3 - openO1Syms.size);
+  for (const [sym, apr] of carryPicks) {
+    if (o1SlotsLeft <= 0 || freeCash < 0.10) break;
+    const wt = roundN(Math.min(0.20, freeCash), 4);
+    const raw = {
+      schema_version: '1.0',
+      source: 'Daun_Merah_Crypto',
+      source_ref: 'auto_scan_live',
+      portfolio: PORTFOLIO_ID,
+      mode: ENGINE_MODE,
+      engine: 'ANCHOR_O1_CARRY',
+      signal_id: `tri_${dayKey}_O1_${sym}`,
+      symbol: sym,
+      venue: 'BINANCE_DELTA_NEUTRAL',
+      side: 'LONG_SPOT_SHORT_PERP',
+      entry: roundN(closeMap[sym], 6),
+      sl: null,
+      bep: null,
+      tp: null,
+      weight: wt,
+      funding_apr_7d: roundN(apr, 2),
+      regime,
+      timestamp_utc: nowIso,
+      status: 'OPEN_PROSPECTIVE',
+      settled: null,
+    };
+    raw.hash = computeSignalHash(raw);
+    candidates.push(raw);
+    freeCash = Math.max(0, freeCash - wt);
+    o1SlotsLeft--;
+  }
+
+  return { ok: true, candidates, regime, funding_source: fundingRes.source };
+}
+
 // Evaluasi murni tick 24/7: cek Hard SL, geser BEP, warning BTC < 0.985*SMA100, warning funding Anchor < +3%/th.
 function evaluateTrinityTick({ ledger, state, liveSpot, fundingApr = {}, fundingSource = null, nowIso = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z') }) {
   const curLedger = parseLedger(ledger);
@@ -776,6 +999,80 @@ async function handleCryptoTrinity(req, res, {
   const body = (req.body && typeof req.body === 'object') ? req.body : null;
   const doNotify = req.query?.notify === '1' || req.query?.notify === 'true';
 
+  if (op === 'scan') {
+    const dryRun = req.query?.dry_run === '1' || req.query?.dry_run === 'true';
+    const token = dryRun ? null : await acquireLock(redisCmd);
+    if (!dryRun && !token) {
+      return res.status(200).json({ ok: true, op: 'scan', skipped: true, reason: 'lock_busy' });
+    }
+    try {
+      const ledger = parseLedger(await redisCmd('GET', CRYPTO_LEDGER_KEY));
+      const scanRes = await scanTrinitySignals({ fetchImpl, nowIso, existingEntries: ledger.entries });
+      if (!scanRes.ok) {
+        return res.status(422).json({ ok: false, op: 'scan', reason: scanRes.reason });
+      }
+      const seen = new Set(ledger.entries.map((e) => e.signal_id));
+      const added = [];
+      for (const cand of scanRes.candidates) {
+        if (seen.has(cand.signal_id)) continue;
+        const checked = validateTrinitySignal(cand, { requireSl: true, allowMissingHash: false });
+        if (checked.ok) {
+          added.push(checked.signal);
+          seen.add(checked.signal.signal_id);
+        }
+      }
+      if (!dryRun && added.length > 0) {
+        const nextLedger = {
+          portfolio: PORTFOLIO_ID,
+          mode: ENGINE_MODE,
+          entries: [...added, ...ledger.entries].slice(0, MAX_LEDGER_ENTRIES),
+          updated_at: nowIso,
+        };
+        const nextState = {
+          ...parseState(await redisCmd('GET', CRYPTO_STATE_KEY)),
+          last_ingest_utc: nowIso,
+          last_signal_id: added[0].signal_id,
+          last_regime: scanRes.regime,
+          funding_source: scanRes.funding_source,
+          btc_sma50: scanRes.regime.btc_sma50,
+          btc_sma100: scanRes.regime.btc_sma100,
+          btc_kill_level: scanRes.regime.btc_kill_level,
+          updated_at: nowIso,
+        };
+        await Promise.all([
+          redisCmd('SET', CRYPTO_LEDGER_KEY, JSON.stringify(nextLedger)),
+          redisCmd('SET', CRYPTO_STATE_KEY, JSON.stringify(nextState)),
+        ]);
+        if (doNotify && typeof sendTelegram === 'function') {
+          for (const sig of added) {
+            const msg = formatTrinityTelegram(sig, 'signal');
+            if (msg) await sendTelegram(msg, { logPrefix: 'crypto_trinity' });
+          }
+        }
+        return res.status(200).json({
+          ok: true,
+          op: 'scan',
+          dry_run: false,
+          added_count: added.length,
+          added,
+          regime: scanRes.regime,
+          stats: computeTrinityStats(nextLedger),
+        });
+      }
+      return res.status(200).json({
+        ok: true,
+        op: 'scan',
+        dry_run: dryRun,
+        added_count: added.length,
+        candidates: dryRun ? added : undefined,
+        regime: scanRes.regime,
+        stats: computeTrinityStats(ledger),
+      });
+    } finally {
+      if (token) await releaseLock(redisCmd, CRYPTO_LOCK_KEY, token);
+    }
+  }
+
   if (op === 'ingest') {
     const check = validateTrinitySignal(body, { requireSl: true, allowMissingHash: false });
     if (!check.ok) {
@@ -962,6 +1259,8 @@ module.exports = {
   computeSimpleMovingAverage,
   fetchLiveSpotAndBtcRegime,
   fetchLiveFundingApr,
+  fetchStablecoinGrowth30d,
+  scanTrinitySignals,
   evaluateTrinityTick,
   handleCryptoTrinity,
 };

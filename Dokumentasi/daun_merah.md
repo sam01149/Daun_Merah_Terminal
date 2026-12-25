@@ -35,8 +35,9 @@ Entri yang melanggar = salah tempat, wajib dipindah.
   - `api/_crypto_trinity.js`: `[KRIPTO | CRYPTONIAN G1]` dan `[KRIPTO | ANCHOR O1]`.
 - **Dashboard (`dev-auto-entry.html`):**
   - Menambahkan navigasi cepat `Kripto (TRINITY)`, ringkasan lintas aset di `aatasDualOverview`, serta panel `Mesin 4 — Kripto TRINITY (Cryptonian G1 + Anchor O1, tanpa PAXG)` (`aatasCryptoSummary`, `aatasCryptoPriors`, `aatasCryptoActive`, `aatasCryptoHistory`).
-- **Monitor Real-Time 24/7 Gratis (`op=tick` di `api/_crypto_trinity.js` + `.github/workflows/crypto-trinity-tick.yml`):**
-  - Endpoint `GET /api/admin?action=crypto_trinity&op=tick[&dry_run=1][&test_notify=1]` dijadwalkan otomatis **tiap 10 menit 24/7** via GitHub Actions (memakai `secrets.CRON_SECRET` existing — gratis, nol beban Railway, nol slot Vercel baru, nol setup manual).
+- **Monitor & Scanner Otomatis Real-Time 24/7 Gratis (`op=tick` + `op=scan` di `api/_crypto_trinity.js` + `.github/workflows/crypto-trinity-tick.yml`):**
+  - `GET /api/admin?action=crypto_trinity&op=tick` dijalankan **tiap 10 menit 24/7** via GitHub Actions (gratis, `secrets.CRON_SECRET`, nol beban Railway, nol slot Vercel baru).
+  - `POST /api/admin?action=crypto_trinity&op=scan&notify=1` dijalankan otomatis **setiap hari 00:05 UTC (07:05 WIB)** untuk menghasilkan sinyal `CRYPTONIAN_G1` (universe 24 koin likuid dari `data-api.binance.vision`, funding Hyperliquid fallback Binance `fapi`, squeeze guard stablecoin 30h DefiLlama, hard SL `2,0x ATR14` + BEP `+1,0x ATR14`) dan `ANCHOR_O1_CARRY` (funding `> +10%/th`, kas total `<= 100%`).
   - Sumber data publik tanpa API key yang terverifikasi HTTP 200: harga Spot + klines harian BTC (`SMA50`/`SMA100`/`0,985*SMA100`) dari `data-api.binance.vision`; funding rate tahunan mencoba `fapi.binance.com` lalu otomatis fallback ke `api.hyperliquid.xyz/info` (`metaAndAssetCtxs`).
   - Memantau real-time: Hard SL auto-settle (`CRYPTONIAN_G1`), geser BEP ke entry, peringatan rem BTC harian (`BTC < 0,985*SMA100`), dan peringatan funding `ANCHOR_O1_CARRY < +3%/th` (dedup 1x/hari UTC).
   - Panel `aatasCryptoSummary` menampilkan `BTC Live / Rem SMA100` dan waktu tick terakhir.
