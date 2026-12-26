@@ -11,7 +11,7 @@ FORMAT   : ## Changelog Session NNN (YYYY-MM-DD) — Judul   (sesi terbaru SELAL
 Entri yang melanggar = salah tempat, wajib dipindah.
 ```
 
-> **Last updated:** 2026-12-25 (Session 534 — Integrasi Kripto TRINITY 2-mesin Cryptonian G1 + Anchor O1 Carry tanpa PAXG & penyeragaman prefix Telegram kelas aset)
+> **Last updated:** 2026-12-26 (Session 535 — Integrasi multi-sumber RSS gratis + deduplikasi B4_3LAYER_FIXED pada Call 1 Ringkasan Berita)
 > **Branch:** main — semua perubahan deployed ke production
 > **Working directory:** `c:\Users\sam\Documents\kerja\Daun_Merah`
 > **Struktur dokumentasi:** mulai dari [peta dokumentasi](README.md); semua file `daun_merah*.md` berada di folder ini (dipindah dari root). Referensi khusus: [daun_merah_ai.md](daun_merah_ai.md) (pemakaian AI: fitur, provider, limit, estimasi frekuensi) dan [daun_merah_vendor.md](daun_merah_vendor.md) (inventaris vendor/layanan eksternal).
@@ -19,6 +19,23 @@ Entri yang melanggar = salah tempat, wajib dipindah.
 **Kebijakan Status Sistem (keputusan user 2026-12-25):** Seluruh sistem mesin sinyal (Kain `E2_20_60_V2`, Habel `PLAN_AJ_QUIET_V1`, dan Goldie `v3.11`) **masih digunakan murni sebagai referensi untuk trading manual** dan **belum boleh dipercaya untuk memegang uang riil / auto-trading otomatis**. Pengelolaan korelasi USD lintas mesin dan proporsi sizing diserahkan pada kesadaran manusia saat entry manual.
 
 **Catatan riset S365:** evaluasi set lima pair AATAS menyimpulkan pair saat ini sudah cukup untuk fase asisten entry. Perluas pair hanya setelah outcome bersih per pair dan kualitas sumber harga cukup; rinciannya di `professional_llm_trader/riset.md` S365.
+
+## Changelog Session 535 (2026-12-26) — Multi-Sumber RSS Gratis & Deduplikasi B4_3LAYER_FIXED (Call 1 Ringkasan)
+
+**Tujuan.** Memperluas cakupan informasi makro lintas-aset (China, komoditas, energi, forex) di fitur Ringkasan Berita tanpa menambah slot Vercel Hobby (tetap 12/12) dan tanpa membanjiri 80 slot prompt AI oleh berita kembar.
+
+**Perubahan:**
+- Modul baru `api/_headline_cluster.js` (0 slot tambahan):
+  - Menarik 8 feed gratis terverifikasi live (`INV_LIVE`, `AF`, `INV_FX`, `INV_ECON`, `INV_COMM`, `SCMP`, `MINING`, `OILPRICE`) secara paralel (`Promise.allSettled`, timeout 4,5 s/feed, cap 12 item/feed, cutoff 36 jam, filter SEO/spam).
+  - Algoritma deduplikasi `B4_3LAYER_FIXED`: hard time gate (≤18 jam rilis ekonomi, ≤24 jam berita umum) pada semua aturan, validasi konflik **level-cluster** (anti union-find chaining), guard tanggal/bulan eksplisit + entitas geopolitik, sub-indikator mutually exclusive (`overall`/`core`/`ex-food-energy` CPI, `unemployment`/`jobs_ratio`, `diesel`/`gasoline`/`nat_gas`, `dot_plot`/`rate_decision`), dan *direction guard* `crude_inventories`.
+  - Output cluster menyertakan prefix sumber (`[2 sumber: AF, FJ] ...`) dan metadata `cluster_meta`.
+- `api/market-digest.js`: mengintegrasikan `fetchExtraFeeds` + `mergeAndClusterHeadlines` **khusus** pada `briefingPool` untuk `headlinesForBriefing` (Call 1). `recentItems` (FinancialJuice murni) **tetap tidak tersentuh** untuk `autoUpdateFundamentals` dan Call 4 agar tidak menimbulkan regresi.
+- Unit test `test/headline_cluster.test.js` (4/4 hijau, mencakup seluruh 20/20 kasus regresi adversarial, anti-chaining, fail-open, dan kill switch).
+
+**Risiko & mitigasi:**
+- Feed lambat/403 dari IP Vercel → `Promise.allSettled` + timeout 4,5 s + *fail-open* penuh ke FinancialJuice murni.
+- Rollback instan tanpa deploy ulang → env `EXTRA_NEWS_FEEDS_DISABLED=1`.
+- Smoke test live lokal: 8/8 feed selesai dalam `1.830 ms`, `100 FJ + 27 extra -> 121 cluster`, menangkap `[2 sumber: AF, FJ] Tokyo Core CPI Hits 18-Month High of 3.1%`.
 
 ## Changelog Session 534 (2026-12-25) — Integrasi Kripto TRINITY (Cryptonian G1 + Anchor O1) & Prefix Telegram Multi-Aset
 

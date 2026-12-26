@@ -9,6 +9,7 @@ const { allowAiCall, providerFromUrl } = require('./_ai_guard');
 const { getDeepSeekApiKey, getDeepSeekUrl } = require('./_deepseek');
 const { CB_KW, kwTest, isCbHeadline, stripHtml } = require('./_cb_keywords');
 const { isFxMarketOpen } = require('./_market_hours');
+const { fetchExtraFeeds, mergeAndClusterHeadlines } = require('./_headline_cluster');
 // Session 158: detectCat pindah ke newscat.js (root repo) — single source of truth
 // bersama index.html & sw.js; word-boundary match + scoring, bukan substring polos.
 const { detectCat, normalize: ncNormalize, compileList: ncCompileList, anyMatch: ncAnyMatch, CATS: NC_CATS } = require('../newscat');
@@ -936,9 +937,25 @@ SESI YANG SEDANG/AKAN DIBUKA: ${sesiNow} — mata uang utamanya ${SESI_CURRENCIE
   if (marketClosed) {
     weekendNote += '\nCATATAN KONTEKS: Pasar FX sedang TUTUP saat ini (weekend). DILARANG menarasikan pergerakan seolah pasar sedang aktif ("saat ini bergerak", "hari ini naik/turun"). Fokus output ke headline yang tetap mengalir (kalau ada) dan outlook pembukaan Senin.';
   }
+  // Multi-source free macro RSS + B4_3LAYER_FIXED dedup (hanya untuk Call 1 Ringkasan;
+  // recentItems FinancialJuice murni tetap utuh untuk autoUpdateFundamentals & Call 4).
+  // Fail-open penuh: timeout 4.5s/feed + kill switch EXTRA_NEWS_FEEDS_DISABLED=1.
+  let briefingPool = recentItems;
+  let multiSourceStats = null;
+  if (!isIsolatedTest) {
+    try {
+      const extraRes = await fetchExtraFeeds({ cutoffMs: Date.now() - 36 * 3600000 });
+      const clustered = mergeAndClusterHeadlines(recentItems, extraRes.items);
+      briefingPool = clustered.items;
+      multiSourceStats = { ...clustered.stats, feeds: extraRes.stats };
+      console.log(`Multi-source dedup: ${clustered.stats.raw_primary} FJ + ${clustered.stats.raw_extra} extra -> ${clustered.stats.clusters} clusters (${clustered.stats.cross_source} cross-src)`);
+    } catch(e) {
+      console.warn('Multi-source fetch/cluster failed (fail-open to FJ):', e.message);
+    }
+  }
   // Peringkat headline: lihat headlineRankScore di module scope (pure, diuji unit).
   const _rankNowMs = Date.now();
-  const headlinesForBriefing = [...recentItems]
+  const headlinesForBriefing = [...briefingPool]
     .sort((a, b) => headlineRankScore(b, _rankNowMs) - headlineRankScore(a, _rankNowMs))
     .slice(0, 80);
   // S-3 (Plan S, session 191): tag severitas sign-effect ditempel di bawah headline yang
