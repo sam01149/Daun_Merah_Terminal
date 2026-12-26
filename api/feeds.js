@@ -299,7 +299,7 @@ async function rssHandler(req, res) {
 // ── Extra forex-relevant multi-source news handler (S536) ────────────────────
 // Real-time (5m Redis cache, single-flight lock, brotli-compressed) WITHOUT
 // touching ?type=rss, sw.js background sync, news_history, or AI Translate quota.
-const EXTRA_NEWS_CACHE_KEY = 'extra_news_cache_v1';
+const EXTRA_NEWS_CACHE_KEY = 'extra_news_cache_v2';
 const EXTRA_NEWS_CACHE_TTL_SEC = 300; // 5 menit
 const EXTRA_NEWS_LOCK_KEY = 'extra_news_lock_v1';
 

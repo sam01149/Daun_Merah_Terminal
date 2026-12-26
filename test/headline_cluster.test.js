@@ -156,4 +156,6 @@ test('headline_cluster: isForexRelevant keeps FX/macro drivers and blocks off-to
   assert.equal(isForexRelevant('Tech CEO interview tip: explain how you caught AI mistakes'), false);
   assert.equal(isForexRelevant('Meta ordered to halt sales of smart glasses in the Netherlands'), false);
   assert.equal(isForexRelevant('Gold Price History and Stock Forecast 2030'), false);
+  assert.equal(isForexRelevant('Can Nigeria Become an Oil Powerhouse and a Clean Energy Leader?'), false);
+  assert.equal(isForexRelevant('Where will the S&P 500 end 2027? We put the wisdom of the crowd to the test'), false);
 });
