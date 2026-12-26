@@ -24,6 +24,32 @@ Entri yang melanggar = salah tempat, wajib dipindah.
 
 ## Riset Aktif
 
+### [2026-12-26] Pemetaan Peran Hedge Fund & Evaluasi Fitur Ringkasan vs Standar Investment Analyst
+
+**Konteks & cakupan.** Riset deskriptif mengenai struktur organisasi hedge fund (Front/Middle/Back Office) dan peran *global macro buy-side investment analyst*, lalu dibandingkan dengan implementasi aktual fitur Ringkasan (`api/market-digest.js`, `index.html`, `Dokumentasi/daun_merah_ai.md` §3.1). Tidak ada perubahan kode produksi.
+
+**1. Pemetaan peran hedge fund → fitur Daun Merah.**
+- **Macro Strategist** (top-down ekonomi, bank sentral, geopolitik, rezim risiko) → `api/market-digest.js` Call 1 (briefing makro terpadu) & Call 2 (CB bias 8 mata uang), `/api/real-yields`, `/api/risk-regime`, `/api/rate-path`, `/api/calendar`.
+- **Investment / Research Analyst** (riset mendalam, katalis, tesis, *disconfirming evidence*, monitoring posisi) → Call 1 + Call 4 (`Peringatan Posisi`) di `api/market-digest.js`, plus tab Analisa per Pair (`api/admin.js` / `ohlcv_analyze`) untuk sisi teknikal, COT, skew, dan korelasi.
+- **Quantitative Researcher** (model statistik, backtest, evaluasi rezim) → riset eksperimental Kain (`E2_20_60_V2`), Habel (`PLAN_AJ_QUIET_V1`), Goldie (`v3.11`), dan modul deterministik `api/_*.js`.
+- **Portfolio Manager (PM)** (keputusan akhir, alokasi, sizing, conviction) → **manusia** (user), dibantu Rencana Entry deterministik dan tab Sizing.
+- **Execution Trader** (eksekusi harga, minimasi slippage/biaya) → eksekusi manual broker (MT5/Deriv/MIFX); auto-entry tetap eksperimental/virtual.
+- **Risk Manager (Middle Office)** (batas eksposur, korelasi, drawdown, stress test) → `api/_auto_entry_guard.js` (Gate A–E pada auto-entry), `api/_circuit_breaker.js`, Call 4 (`Peringatan Posisi`), dan kesadaran sizing manual lintas mesin.
+- **Compliance / Legal (Middle Office)** → aturan internal (`ATURAN.md`, gate ToS provider AI di `api/_ai_guard.js`).
+- **Operations / Fund Accounting / IT (Back Office)** → `api/journal.js` (pencatatan transaksi), rekonsiliasi/cache Redis (`api/_redis.js`), cron GH Actions / daemon `vps/`, dan `test/` suite.
+
+**2. Evaluasi fitur Ringkasan terhadap 3 deliverable Investment Analyst (Global Macro).**
+Standar *buy-side* memisahkan tiga output: **Morning Brief / Daily Note** (kesadaran situasional & narasi harian), **Investment Memo / Trade Pitch** (tesis, edge vs konsensus, konstruksi trade, invalidasi), dan **Risk Monitor** (eksposur, konsentrasi faktor, stress test).
+- **Sesuai (kuat sebagai Morning Brief / Daily Note):** Call 1 sudah memenuhi fungsi *pre-session macro brief* — gerbang tema berjangkar headline/kalender, pemisahan tugas makro vs teknikal (Session 337), penanda waktu/sesi berbasis kode (`_calEventStatusTag`, `_calSesiTag`), asimetri beat/miss pada event kalender, *sign effect* (`SEVERITY_TAG_WEAK`), cek anti-halusinasi keputusan CB, deteksi konflik antar sinyal, dan Call 2 menilai *shift* stance bank sentral relatif terhadap *prior stance*. Call 4 (`Peringatan Posisi`) memenuhi fungsi *disconfirming evidence* untuk posisi terbuka.
+- **Bukan kekurangan (pemisahan desain sengaja):** Absennya entry/SL/TP, teknikal, COT, retail sentiment, dan korelasi di Call 1 adalah keputusan arsitektur permanen (Session 337: *Ringkasan = makro, Analisa = teknikal*). Absennya Call 3 (mini *Investment Memo*) adalah keputusan produk 2026-10-23 karena tidak terpakai dan menduplikasi tab Analisa.
+- **Celah nyata terverifikasi di kode:**
+  1. `ratePathBlock` (`api/market-digest.js`) hanya memformat `ratePathData.USD` — belum mencakup ekspektasi suku bunga (*priced-in*) untuk 7 mata uang G10 lain sehingga *variant perception* non-USD masih bertumpu pada headline.
+  2. `RAJUT TEMA` berpotensi menggeser label tag ke `USD` pada paragraf mata uang lain; `FORBIDDEN_PHRASES` dan `OFF_TOPIC_TERMS` hanya mencatat `quality_flags`/log tanpa mekanisme blokir/regenerate (sudah tercatat juga di `daun_merah_ai.md` §3.1).
+  3. Call 2 (CB Bias) masih menyimpan `confidence` kategorikal model (bukan probabilitas terkalibrasi), `updated_at`/`matched_at` mencerminkan waktu proses bukan umur sumber substantif, dan judul generik *Interest Rate Probabilities* belum sepenuhnya tersaring (selaras audit S452).
+  4. Call 1 belum meminta satu *invalidation condition* makro singkat untuk tema utama hari itu (hanya asimetri beat/miss per event kalender).
+
+**Sumber eksternal:** [AKJ Hedge Fund Structure](https://www.akj.com/), [Corporate Finance Institute](https://corporatefinanceinstitute.com/), [Morgan Stanley Macro](https://www.morganstanley.com/), [RiskHub](https://riskhub.org/), [WeConvene Buy-Side Process](https://weconvene.com/).
+
 ### [2026-12-25] Re-backtest audit celah Kain, Habel, dan Goldie (Referensi Manual Only)
 
 **Kebijakan pengguna (mutlak).** Semua sistem (Kain `E2_20_60_V2`, Habel `PLAN_AJ_QUIET_V1`, Goldie `v3.11`) **masih digunakan hanya sebagai referensi untuk trading manual** dan **belum boleh dipercaya untuk memegang uang/auto-trading**. Korelasi USD dan sizing risiko lintas mesin ditangani kesadaran manusia saat entry manual, bukan kode portofolio otomatis. Tidak ada perubahan kode produksi pada sesi ini.
@@ -172,6 +198,8 @@ Temuan kritis baru dari uji silang **Exness 6Y Spot** (data broker riil 2021–2
 **Status bukti.** Saat entry dekat rilis, uji historis menemukan gerak melawan posisi yang sedikit lebih besar. Hasil minggu tenang sepanjang pekan belum menunjukkan manfaat eksekusi yang konsisten. Varian penggerak baru melawan lawan netral ketat menghasilkan +4,57R dari 35 posisi pada gabungan 2014–2021 setelah aturan H4, batas satu posisi per minggu, dan biaya model diterapkan. Temuan itu memberi petunjuk untuk satu varian. Sampel, perubahan hasil antarperiode, dan definisi makro serta teknikal yang dibakukan masih membatasi jawaban atas pertanyaan pengguna. [Status, pertanyaan terbuka, dan laporan lengkap](kalender_ekonomi_daun_merah.md#status-riset-kalender)
 
 **Peta Desember 2026.** Dari pembacaan silang Forex Factory, TradingView, dan satu tambahan dari agenda resmi BOJ, GBP/NZD lolos dua sisi pada 30 November–4 Desember, EUR/JPY pada 7–11 Desember, dan hanya CHF yang lolos per mata uang pada 14–18 Desember. Minggu Natal dan Tahun Baru dicatat sebagai hasil sementara. [Peta kelima minggu dan daftar 28 pasangan](kalender_ekonomi_daun_merah.md#peta-pair-tenang-per-minggu)
+
+**2 Desember 2026 — observasi GBP/CAD.** Pada 1 Desember sekitar 18.00–00.00 WIB, kurs turun dari sekitar 1,8650 ke 1,8550 (−0,54%). Pada jam yang sama, GBP/USD turun sekitar 0,48% dan USD/CAD turun 0,06%. Pelemahan GBP memberi kontribusi lebih besar, dengan sedikit penguatan CAD. Reuters melaporkan lonjakan minyak WTI dan PMI manufaktur Kanada naik dari 49,6 ke 50,1. PDB kuartal III Kanada yang melampaui perkiraan pada 30 November memberi latar bagi ekspektasi kenaikan suku bunga BoC. Pada 2 Desember pukul 13.04 WIB, GBP/CAD sekitar 1,8560. Ini satu observasi ketika hanya GBP lolos filter sepanjang minggu. [Harga GBP/CAD](https://finance.yahoo.com/quote/GBPCAD=X/) · [Kurs harian BoC](https://www.bankofcanada.ca/rates/exchange/daily-exchange-rates/) · [Reuters, 1 Desember](https://uk.marketscreener.com/news/canadian-dollar-steadies-against-us-counterpart-as-oil-prices-jump-ce7851dfd181f525) · [PDB kuartal III, Statistics Canada](https://www150.statcan.gc.ca/n1/daily-quotidien/261130/dq261130a-eng.htm)
 
 ### [2026-12-01] Validasi historis filter minggu tenang dengan lawan netral ketat
 
