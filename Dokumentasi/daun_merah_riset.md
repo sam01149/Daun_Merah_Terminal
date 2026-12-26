@@ -24,6 +24,41 @@ Entri yang melanggar = salah tempat, wajib dipindah.
 
 ## Riset Aktif
 
+### [2026-12-26] Audit Sumber Data Gratis Lintas-Aset & Backtest Deduplikasi Lintas-Sumber (1.061 Item Live)
+
+**Konteks & cakupan.** Membandingkan cakupan data gratis Daun Merah terhadap channel `Althaf And Brothers` (export Telegram `2022-11..2026-12`, 3.212 pesan berteks) lalu memverifikasi live **82 RSS feed publik** dan **26 API terstruktur gratis**, serta menjalankan backtest deduplikasi lintas-sumber di `scratch/` (tidak ada perubahan kode produksi; slot Vercel Hobby tetap 12/12).
+
+**1. Sumber RSS publik gratis terverifikasi live (58/82 HTTP 200, 1.755 item; `scratch/all_free_feeds_snapshot.json`):**
+- **Tier 1 (FX/Makro cepat, minim noise, siap diintegrasikan):** `investinglive.com/feed/` (25 item, 135 ms), `investinglive.com/feed/news/` (25 item, 150 ms), `actionforex.com/feed/` (20 item, 822 ms), `investing.com/rss/news_1.rss` (FX), `news_95.rss` (Econ), `news_11.rss` (Commodities), `news_25.rss` (Equities), `news_301.rss` (Crypto).
+- **Tier 2 (Cakupan celah lintas-aset — China, Copper, Oil, Global Wire):** `scmp.com/rss/92/feed` (50 item, 382 ms — China), `mining.com/feed/` (36 item, 508 ms — copper/tambang), `oilprice.com/rss/main` (15 item), `rigzone.com/news/rss/rigzone_latest.aspx` (20 item), `eia.gov/rss/todayinenergy.xml` (21 item), `ft.com/markets?format=rss` & `world?format=rss` (25 item), `search.cnbc.com/...` (`ECON`/`MKTS`/`TOP`/`WORLD`, 30 item), `feeds.content.dowjones.io/public/rss/mw_topstories` (10 item), `feeds.bbci.co.uk/news/business/rss.xml` (50 item).
+- **Tier 3 (Bank sentral & lembaga resmi primer):** `FED_FOMC`/`FED_ALL`/`FED_SPEECH`, `ECB_PRESS`/`ECB_BLOG`, `BOE_NEWS`/`BOE_SPEECH`/`BOE_PUB`, `RBA_MEDIA`/`RBA_SPEECH`, `BOC_PRESS` (`/content_type/press-releases/feed/` — URL lama `/feed/` berisi jadwal 2027), `BOC_SPEECH`, `SNB_PRESS` (20 item), `BIS_SPEECH` (50 item), `BLS_NEWS`, `BEA_NEWS`, `UK_ONS`, `FRED_BLOG`.
+- **Tier 4 (Google News RSS terarah — proxy headline Reuters/Bloomberg/macro, perlu filter ketat SEO/price-history):** 6 query (`GN_REUTERS_FX`, `GN_CB_RATES`, `GN_US_MACRO`, `GN_CHINA`, `GN_COMM`, `GN_ETF_FLOW`) semuanya HTTP 200 (368–541 ms, 35–100 item).
+- **Gagal / basi (jangan dipakai):** `FXSTREET` / `FXEMPIRE` / `SAXO` (`CERT_HAS_EXPIRED`), `BOJ_WHATSNEW` (timeout), `RBNZ` / `GUARDIAN` / `MACROMICRO` / `TRADING_ECON` (HTTP 403), `MW_MKTPULSE` / `MW_REALTIME` (basi 2024–2025), `CALCULATEDRISK` (basi Jan 2026), `CNBC_FIN` (duplikat `CNBC_MKTS`).
+
+**2. API terstruktur gratis terverifikasi live (25/26 HTTP 200; `scratch/structured_apis_probe.json`):**
+Menutup hampir seluruh celah kuantitatif vs `Althaf And Brothers` tanpa biaya API:
+- **US Treasury Auctions / TIPS:** `api.fiscaldata.treasury.gov/.../auctions_query` (HTTP 200, 1.326 ms, keyless JSON).
+- **FRED keyless CSV (`fredgraph.csv`):** `DFII5` (2,70%), `DFII10` (2,86%), `PCEPILFE` (Core PCE), `BAMLH0A0HYM2` (HY OAS 3,55%), `WALCL` / `WTREGEN` / `RRPONTSYD` (likuiditas bersih Fed), `DEXCHUS` (USD/CNY), `DCOILWTICO` / `DCOILBRENTEU` (WTI/Brent), `PCOPPUSDM` (Copper IMF).
+- **CFTC Socrata JSON:** `gpe5-46if` DXY Leveraged Funds (`lev_long=16975`, `lev_short=11082`, net `+5.893` — cocok persis dengan angka 21 Des 2026), `72hh-3qpy` Copper (`085692`) & WTI (`067651`) Managed Money.
+- **EIA API v2:** `api.eia.gov/v2/petroleum/sum/sndw/data/` (`WCESTUS1` = `423.309k bbl`, 18 Des 2026 — `DEMO_KEY` hidup, daftar API key gratis untuk kuota stabil).
+- **Yahoo Finance v8 Chart (keyless ~300 ms):** `SPY`, `GLD`, `FXI` (China equities ETF), `HG=F` (Copper futures), `CNH=X` (`USD/CNH` `6,6841`). Catatan: volume ETF adalah *proxy* minat/aktivitas, **bukan** net fund flow dolar resmi.
+- **Lainnya:** `BOC_VALET` (`V39079` = `2,75%`, 407 ms), `ECB_HICP` Data Portal JSON (5,8 s — cocok cron harian/mingguan), `WB_GDP_CN` (World Bank), `DEFILLAMA_STABLES` (`$279B`, 3.315 hari). Hanya `BIS_CBP` yang HTTP 503 saat uji.
+
+**3. Hasil backtest deduplikasi lintas-sumber (1.061 item segar `>= 2026-12-20`, 42 feed unik):**
+- `B0_EXACT_NO_TIME`: `1.061 -> 991` (-6,6%) — rawan bug *exact title* lintas bulan (contoh uji awal: 4 statement FOMC Jul–Des tergabung jadi 1).
+- `B1_EXACT_24H`: `1.061 -> 991` (-6,6%) — aman tetapi gagal menangkap parafrasa lintas sumber.
+- `B2_RAW_J45_24H`: `1.061 -> 859` (-19,0%) — **false merge parah**: `Tokyo overall CPI 3.1%` vs `core CPI 3.1%` (`j=0,67`), `ex-food-energy 2.6%` vs `core 3.1%` (`j=0,46`), `diesel $3.16` vs `gasoline $2.42` (`j=0,56`), `Eco Data 12/25/26` vs `12/24/26` (`j=0,67`).
+- `B3_3LAYER` (Time Gate + Event Slot + Strict Mirror): `1.061 -> 840` (**-20,8%**, **50 cluster lintas-sumber**):
+  - Menangkap bersih: US-China trade truce (58 item / 9 feed -> 1), Core PCE Nov (25 item / 4 feed -> 1), EIA Crude Inventories (18 item / 2 feed -> 1), BoJ Ueda AI/rate (13 item -> 1), ECB Stournaras pause (8 item -> 1), US 5Y TIPS 2,712% (3 item -> 1), Japan services PPI 3,7% (3 item -> 1), Canada GDP 0,2% (2 item -> 1), Tokyo Core CPI `FJ`↔`AF_ALL` (yang gagal di Jaccard `j=0,21`).
+  - Menolak bersih semua false merge `B2` di atas.
+
+**4. Tiga perbaikan wajib sebelum implementasi ke produksi (`api/_headline_cluster.js`):**
+1. **Validasi konflik level-cluster (anti union-find chaining):** saat menggabung dua node/cluster, cek `indicatorConflict` dan `dirConflict` terhadap **seluruh anggota cluster** — bukan hanya pasangan tepi (audit menemukan `Tokyo overall CPI` ikut terseret masuk cluster `core_cpi` lewat node perantara).
+2. **Guard tanggal eksplisit + entitas geopolitik:** tambahkan regex tanggal (`12/25/26` vs `12/24/26`) agar judul pola `Eco Data` tidak tergabung, serta entitas geopolitik (`Finland`, `Russia`, `Ukraine`, `Iran`, `Israel`, `Trump`, `UAE`) agar berita breaking lintas media tidak terpecah.
+3. **Direction guard wajib di `crude_inventories`:** cegah judul `stocks rise/build` tergabung dengan `stocks fall/draw`.
+
+**Batas bukti.** Uji dilakukan pada satu snapshot tanggal `2026-12-26` (libur Natal). Sebelum menyambung sumber baru ke prompt Ringkasan produksi, jalankan mode *shadow* 1–2 minggu pada hari bursa normal untuk memastikan *false merge rate* < 2–3%.
+
 ### [2026-12-26] Pemetaan Peran Hedge Fund & Evaluasi Fitur Ringkasan vs Standar Investment Analyst
 
 **Konteks & cakupan.** Riset deskriptif mengenai struktur organisasi hedge fund (Front/Middle/Back Office) dan peran *global macro buy-side investment analyst*, lalu dibandingkan dengan implementasi aktual fitur Ringkasan (`api/market-digest.js`, `index.html`, `Dokumentasi/daun_merah_ai.md` §3.1). Tidak ada perubahan kode produksi.
