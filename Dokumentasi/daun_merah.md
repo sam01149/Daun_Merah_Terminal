@@ -11,7 +11,7 @@ FORMAT   : ## Changelog Session NNN (YYYY-MM-DD) — Judul   (sesi terbaru SELAL
 Entri yang melanggar = salah tempat, wajib dipindah.
 ```
 
-> **Last updated:** 2026-12-26 (Session 535 — Integrasi multi-sumber RSS gratis + deduplikasi B4_3LAYER_FIXED pada Call 1 Ringkasan Berita)
+> **Last updated:** 2026-12-26 (Session 536 — Feed NEWS real-time multi-sumber relevan forex via ?type=extra_news, cache Redis 5m terpisah, tanpa beban Translate)
 > **Branch:** main — semua perubahan deployed ke production
 > **Working directory:** `c:\Users\sam\Documents\kerja\Daun_Merah`
 > **Struktur dokumentasi:** mulai dari [peta dokumentasi](README.md); semua file `daun_merah*.md` berada di folder ini (dipindah dari root). Referensi khusus: [daun_merah_ai.md](daun_merah_ai.md) (pemakaian AI: fitur, provider, limit, estimasi frekuensi) dan [daun_merah_vendor.md](daun_merah_vendor.md) (inventaris vendor/layanan eksternal).
@@ -19,6 +19,16 @@ Entri yang melanggar = salah tempat, wajib dipindah.
 **Kebijakan Status Sistem (keputusan user 2026-12-25):** Seluruh sistem mesin sinyal (Kain `E2_20_60_V2`, Habel `PLAN_AJ_QUIET_V1`, dan Goldie `v3.11`) **masih digunakan murni sebagai referensi untuk trading manual** dan **belum boleh dipercaya untuk memegang uang riil / auto-trading otomatis**. Pengelolaan korelasi USD lintas mesin dan proporsi sizing diserahkan pada kesadaran manusia saat entry manual.
 
 **Catatan riset S365:** evaluasi set lima pair AATAS menyimpulkan pair saat ini sudah cukup untuk fase asisten entry. Perluas pair hanya setelah outcome bersih per pair dan kualitas sumber harga cukup; rinciannya di `professional_llm_trader/riset.md` S365.
+
+## Changelog Session 536 (2026-12-26) — Live Multi-Sumber Relevan Forex di Tab NEWS (`?type=extra_news`)
+
+**Tujuan.** Menampilkan berita real-time lintas-sumber yang relevan dengan forex langsung di tab `NEWS` tanpa mengganggu `?type=rss`, notifikasi background `sw.js`, `news_history`, maupun kuota AI Translate.
+
+**Perubahan:**
+- `api/_headline_cluster.js`: menambahkan filter ketat `isForexRelevant(title)` (lolos G8 FX, bank sentral, makro, yield/TIPS/auction, tarif, oil/gold/copper, geopolitik penggerak pasar, China economy; buang noise olahraga/film/selebritas/SEO).
+- `api/feeds.js`: menambahkan endpoint `GET /api/feeds?type=extra_news` (0 slot Vercel baru, gated `requireAppKey`, 1 key Redis `extra_news_cache_v1` terkompresi brotli **TTL 5 menit**, single-flight lock `extra_news_lock_v1`, kill switch `EXTRA_NEWS_FEEDS_DISABLED=1`, klasifikasi `detectCat` dari `newscat.js`, **tanpa** memanggil `translateNewItems`).
+- `index.html` & `sw.js`: `APP_VERSION` lockstep `2026.12.26.1`. Tab `NEWS` menarik `/api/feeds?type=extra_news` secara paralel (fail-open, throttle 4 menit), menggabungkannya secara kronologis dengan FinancialJuice (dedup judul ternormalisasi), dan menampilkan badge sumber teks tanpa emoji (`.item-src-badge`). `INIT_GUIDS` dan `_fetchNewsTranslations` tetap 100% milik FinancialJuice.
+- `test/headline_cluster.test.js`: menambahkan uji `isForexRelevant` (5/5 hijau).
 
 ## Changelog Session 535 (2026-12-26) — Multi-Sumber RSS Gratis & Deduplikasi B4_3LAYER_FIXED (Call 1 Ringkasan)
 

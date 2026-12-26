@@ -99,6 +99,18 @@ const UP_RX = /\b(rises?|rising|rose|gains?|climbs?|jumps?|surges?|rallies?|rebo
 const DN_RX = /\b(falls?|falling|fell|drops?|slides?|slips?|sinks?|tumbles?|plunges?|lower|draws?|cut|cuts|dovish|misses?|down\s+\d)\b|\binventories\s+down\b|\bdown\b(?=\s+\d)/i;
 const SEO_NOISE_RX = /\b(price history|stock forecast|price prediction|where to buy|sponsored)\b/i;
 
+// Strict FX/macro relevance filter for live multi-source NEWS tab (keeps SCMP,
+// MINING, OILPRICE, and general feeds focused strictly on forex-moving themes).
+const NON_FX_NOISE_RX = /\b(sports?|football|soccer|basketball|movie|film|celebrity|k-?pop|fashion|recipe|travel guide|smart glasses|diamond boom|interview tip|pay package|box office|netflix|concert|album|wedding|divorce|olympics|world cup)\b/i;
+const FX_RELEVANT_RX = /\b(forex|fx\b|currency|currencies|eur\/?usd|gbp\/?usd|usd\/?jpy|aud\/?usd|nzd\/?usd|usd\/?cad|usd\/?chf|usd\/?cnh|usd\/?cny|dollar|dxy|greenback|euro\b|eurozone|sterling|pound|yen\b|loonie|aussie|kiwi|franc|yuan|renminbi|fed\b|fomc|powell|warsh|ecb|lagarde|stournaras|boe|bailey|boj|ueda|rba|bullock|rbnz|boc|macklem|snb|pboc|central bank|interest rate|policy rate|rate hike|rate cut|rate decision|basis points|\bbps\b|dot plot|monetary policy|inflation|cpi\b|pce\b|ppi\b|core pce|core cpi|nfp\b|nonfarm|payrolls|unemployment|jobless|gdp\b|retail sales|pmi\b|wage|treasury|yield|bond|tips\b|auction|gilt|bund|jgb|tariff|trade truce|trade war|trade deal|sanction|crude|oil\b|wti\b|brent|opec|eia\b|gold\b|xau\b|silver\b|copper|los bronces|yangshan|vix\b|risk[- ]on|risk[- ]off|recession|stagflation|deflation|stimulus|hormuz|iran|israel|ukraine|russia|taiwan|kuwait|iraq|houthi|ukmto|china economy|s&p 500|nasdaq|wall street|bitcoin|btc\b)\b/i;
+
+function isForexRelevant(title) {
+  const s = String(title || '').trim();
+  if (!s) return false;
+  if (SEO_NOISE_RX.test(s) || NON_FX_NOISE_RX.test(s)) return false;
+  return FX_RELEVANT_RX.test(s);
+}
+
 const FUEL_CONFLICT = new Set(['diesel', 'gasoline', 'nat_gas']);
 const LABOR_CONFLICT = new Set(['unemployment', 'jobs_ratio', 'nfp', 'initial_claims']);
 const FED_CONFLICT = new Set(['dot_plot', 'rate_decision']);
@@ -426,6 +438,7 @@ function mergeAndClusterHeadlines(primaryItems, extraItems = []) {
 module.exports = {
   EXTRA_MACRO_FEEDS,
   stripSourceNoise,
+  isForexRelevant,
   canPairMerge,
   clusterHeadlines,
   parseGenericFeedXml,

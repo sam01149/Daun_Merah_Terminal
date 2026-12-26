@@ -20,6 +20,7 @@ const cbk = require('./_circuit_breaker');
 const { requireAppKey, safeEqual } = require('./_app_key');
 const { translateNewItems, getTranslations } = require('./_news_translate');
 const { detectCat } = require('../newscat');
+const { fetchExtraFeeds, isForexRelevant, stripSourceNoise } = require('./_headline_cluster');
 const zlib = require('zlib');
 
 module.exports = async function handler(req, res) {
@@ -40,9 +41,10 @@ module.exports = async function handler(req, res) {
   if (type === 'retail')      return retailHandler(req, res);
   if (type === 'retail_history') return retailHistoryHandler(req, res);
   if (type === 'news_history') return newsHistoryHandler(req, res);
+  if (type === 'extra_news')   return extraNewsHandler(req, res);
   if (type === 'news_translate') return newsTranslateHandler(req, res);
   if (type === 'news_translate_backfill') return newsTranslateBackfillHandler(req, res);
-  return res.status(400).json({ error: 'Missing ?type= — use rss, cot, cot_history, research, options, aftek, retail, retail_history, news_history, news_translate, or news_translate_backfill' });
+  return res.status(400).json({ error: 'Missing ?type= — use rss, extra_news, cot, cot_history, research, options, aftek, retail, retail_history, news_history, news_translate, or news_translate_backfill' });
 };
 
 // ── Shared Redis helper ────────────────────────────────────────────────────────
@@ -292,6 +294,72 @@ async function rssHandler(req, res) {
   res.setHeader('X-Cache-Source', 'UPSTREAM');
   res.setHeader('X-News-Source', 'financialjuice');
   return res.status(200).send(xml);
+}
+
+// ── Extra forex-relevant multi-source news handler (S536) ────────────────────
+// Real-time (5m Redis cache, single-flight lock, brotli-compressed) WITHOUT
+// touching ?type=rss, sw.js background sync, news_history, or AI Translate quota.
+const EXTRA_NEWS_CACHE_KEY = 'extra_news_cache_v1';
+const EXTRA_NEWS_CACHE_TTL_SEC = 300; // 5 menit
+const EXTRA_NEWS_LOCK_KEY = 'extra_news_lock_v1';
+
+async function extraNewsHandler(req, res) {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Cache-Control', 'no-cache');
+  if (process.env.EXTRA_NEWS_FEEDS_DISABLED === '1') {
+    return res.status(200).json({ fetched_at: new Date().toISOString(), from_cache: false, disabled: true, items: [] });
+  }
+  try {
+    const cached = await redisCmd('GET', EXTRA_NEWS_CACHE_KEY);
+    if (cached && typeof cached === 'string') {
+      const obj = JSON.parse(zlib.brotliDecompressSync(Buffer.from(cached, 'base64')).toString('utf8'));
+      if (obj && Array.isArray(obj.items)) {
+        res.setHeader('X-Cache-Source', 'REDIS');
+        return res.status(200).json({ ...obj, from_cache: true });
+      }
+    }
+  } catch (_) { /* fail-open, refetch upstream */ }
+
+  let gotLock = false;
+  try { gotLock = (await redisCmd('SET', EXTRA_NEWS_LOCK_KEY, '1', 'NX', 'EX', 20)) === 'OK'; } catch (_) {}
+
+  try {
+    const resFeeds = await fetchExtraFeeds({ cutoffMs: Date.now() - 36 * 3600 * 1000, timeoutMs: 4500 });
+    const filtered = resFeeds.items
+      .filter(it => isForexRelevant(it.title))
+      .map(it => {
+        const cleanTitle = stripSourceNoise(it.title);
+        return {
+          guid: it.guid,
+          title: cleanTitle,
+          link: it.link || '',
+          desc: it.description || '',
+          pubDate: it.pubDate,
+          source: it.source,
+          cat: detectCat(cleanTitle),
+        };
+      })
+      .sort((a, b) => new Date(b.pubDate) - new Date(a.pubDate))
+      .slice(0, 60);
+
+    const payload = {
+      fetched_at: new Date().toISOString(),
+      stats: { ...resFeeds.stats, forex_relevant: filtered.length },
+      items: filtered,
+    };
+
+    try {
+      const b64 = zlib.brotliCompressSync(Buffer.from(JSON.stringify(payload), 'utf8')).toString('base64');
+      await redisCmd('SET', EXTRA_NEWS_CACHE_KEY, b64, 'EX', EXTRA_NEWS_CACHE_TTL_SEC);
+    } catch (_) {}
+
+    res.setHeader('X-Cache-Source', 'UPSTREAM');
+    return res.status(200).json({ ...payload, from_cache: false });
+  } catch (e) {
+    return res.status(200).json({ fetched_at: new Date().toISOString(), from_cache: false, error: 'upstream_failed', items: [] });
+  } finally {
+    if (gotLock) await redisCmd('DEL', EXTRA_NEWS_LOCK_KEY).catch(() => {});
+  }
 }
 
 // ── News translate lookup handler (S272, 2026-08-02) ─────────────────────────

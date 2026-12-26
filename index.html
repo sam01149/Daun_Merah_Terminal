@@ -503,6 +503,7 @@ body {
 .item-headline-row { display:flex; align-items:flex-start; gap:8px; min-width:0; }
 .item-meta { display:flex; align-items:center; gap:7px; margin-top:4px; flex-wrap:wrap; }
 .item-time { font-size:9px; color:var(--muted); letter-spacing:.3px; }
+.item-src-badge { font-size:8px; letter-spacing:.5px; text-transform:uppercase; padding:1px 5px; border-radius:3px; border:1px solid rgba(255,255,255,.14); color:var(--muted); background:rgba(255,255,255,.04); }
 
 .item-tag {
   flex:0 0 auto; margin-top:1px; font-size:8px; padding:2px 5px; border-radius:2px;
@@ -5018,7 +5019,7 @@ window.addEventListener('DOMContentLoaded', () => _updateNewsLangBtn());
 
 // Stempel versi terlihat — naikkan tiap kali ada perubahan fungsional, supaya
 // gampang konfirmasi user sedang pakai build mana (lihat daun_merah.md insiden versi-lama PWA).
-const APP_VERSION = '2026.12.18.1';
+const APP_VERSION = '2026.12.26.1';
 const FETCH_URL = '/api/feeds?type=rss';
 
 // Session 158: tabel keyword & logika kategori pindah SELURUHNYA ke /newscat.js
@@ -5032,6 +5033,8 @@ function detectCat(title) {
 }
 
 let allItems     = [];
+let extraNewsItems = [];
+let lastExtraNewsAt = 0;
 let fjResearchItems = []; // long-form FinancialJuice "FJElite" research notes, rerouted out of NEWS into ARTIKEL
 let seenGuids    = new Set();
 let activeFilter = 'all';
@@ -5629,6 +5632,23 @@ function sendToSW(msg) {
   if (navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage(msg);
 }
 
+// Fetch real-time forex-relevant multi-source headlines (5m server cache, fail-open, no AI Translate)
+async function fetchExtraNews(force = false) {
+  if (!force && Date.now() - lastExtraNewsAt < 4 * 60 * 1000) return;
+  lastExtraNewsAt = Date.now();
+  try {
+    const c = new AbortController();
+    setTimeout(() => c.abort(), 12000);
+    const r = await fetch('/api/feeds?type=extra_news', { signal: c.signal });
+    if (!r.ok) return;
+    const data = await r.json();
+    if (Array.isArray(data.items)) {
+      extraNewsItems = data.items;
+      renderFeed(false);
+    }
+  } catch (e) { /* fail-open to FinancialJuice */ }
+}
+
 // ── FETCH RSS ────────────────────────────────────────────
 async function fetchRSS() {
   try {
@@ -5728,6 +5748,7 @@ async function fetchFeed(force = false) {
   if (btn) btn.classList.add('spinning');
 
   const xml = await fetchRSS();
+  fetchExtraNews(force).catch(() => {});
 
   if (btn) btn.classList.remove('spinning');
   if (!xml) {
@@ -5957,6 +5978,8 @@ function _feedItemHtml(item, isNew, idx) {
        </div>`
     : '';
   const newBadge = isNew ? `<span class="new-badge">NEW</span>` : '';
+  const srcKey = String(item.source || '').toUpperCase();
+  const srcBadge = (srcKey && srcKey !== 'FJ') ? `<span class="item-src-badge">${escHtml(srcKey)}</span>` : '';
   return `
     <div class="feed-item cat-${cat}" data-guid="${escHtml(item.guid)}" style="animation-delay:${Math.min(idx,15)*0.025}s">
       <div class="item-headline-row">
@@ -5966,6 +5989,7 @@ function _feedItemHtml(item, isNew, idx) {
       </div>
       <div class="item-meta">
         <span class="item-time">${fmtTime(item.pubDate)}</span>
+        ${srcBadge}
       </div>
       ${chartHtml}
       ${descHtml}
@@ -5978,7 +6002,11 @@ function _combinedNewsItems() {
   // sama bisa ada di allItems (live) dan historyItems (arsip) dengan guid berbeda
   // kalau FinancialJuice sempat mem-broadcast ulang headline-nya (lihat _newsDedupKey).
   const liveKeys = new Set(allItems.map(_newsDedupKey));
-  return allItems.concat(historyItems.filter(i => !liveKeys.has(_newsDedupKey(i))));
+  const normTitle = t => String(t || '').toLowerCase().replace(/^financialjuice:\s*/i, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  const fjTitles = new Set(allItems.map(i => normTitle(i.title)));
+  const extras = extraNewsItems.filter(i => i && i.title && !fjTitles.has(normTitle(i.title)));
+  const liveMerged = allItems.concat(extras).sort((a, b) => new Date(b.pubDate) - new Date(a.pubDate));
+  return liveMerged.concat(historyItems.filter(i => !liveKeys.has(_newsDedupKey(i))));
 }
 
 function renderFeed(markNew = false) {

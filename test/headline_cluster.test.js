@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   canPairMerge,
+  isForexRelevant,
   mergeAndClusterHeadlines,
   parseGenericFeedXml,
   fetchExtraFeeds,
@@ -145,4 +146,14 @@ test('headline_cluster: parseGenericFeedXml skips stale items and SEO noise', ()
   const items = parseGenericFeedXml(xml, 'TEST', { cutoffMs: now - 36 * H });
   assert.equal(items.length, 1);
   assert.equal(items[0].title, 'Fresh Macro Headline');
+});
+
+test('headline_cluster: isForexRelevant keeps FX/macro drivers and blocks off-topic noise', () => {
+  assert.equal(isForexRelevant('Tokyo Core CPI Hits 18-Month High of 3.1%'), true);
+  assert.equal(isForexRelevant('US-China trade truce extended to July 10'), true);
+  assert.equal(isForexRelevant('Anglo American extends Los Bronces copper mine halt'), true);
+  assert.equal(isForexRelevant('EIA: US crude oil inventories up 828,000 bbl'), true);
+  assert.equal(isForexRelevant('Tech CEO interview tip: explain how you caught AI mistakes'), false);
+  assert.equal(isForexRelevant('Meta ordered to halt sales of smart glasses in the Netherlands'), false);
+  assert.equal(isForexRelevant('Gold Price History and Stock Forecast 2030'), false);
 });
