@@ -306,7 +306,9 @@ const EXTRA_NEWS_LOCK_KEY = 'extra_news_lock_v1';
 async function extraNewsHandler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Cache-Control', 'no-cache');
-  if (process.env.EXTRA_NEWS_FEEDS_DISABLED === '1') {
+  // Master switch: EXTRA_NEWS_FEEDS_DISABLED=1 (matikan S535 + S536).
+  // Switch khusus tab NEWS: EXTRA_NEWS_TAB_DISABLED=1 (S535 Ringkasan tetap hidup).
+  if (process.env.EXTRA_NEWS_FEEDS_DISABLED === '1' || process.env.EXTRA_NEWS_TAB_DISABLED === '1') {
     return res.status(200).json({ fetched_at: new Date().toISOString(), from_cache: false, disabled: true, items: [] });
   }
   try {

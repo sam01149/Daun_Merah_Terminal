@@ -26,7 +26,7 @@ Entri yang melanggar = salah tempat, wajib dipindah.
 
 **Perubahan:**
 - `api/_headline_cluster.js`: menambahkan filter ketat `isForexRelevant(title)` (lolos G8 FX, bank sentral, makro, yield/TIPS/auction, tarif, oil/gold/copper, geopolitik penggerak pasar, China economy; buang noise olahraga/film/selebritas/SEO).
-- `api/feeds.js`: menambahkan endpoint `GET /api/feeds?type=extra_news` (0 slot Vercel baru, gated `requireAppKey`, 1 key Redis `extra_news_cache_v1` terkompresi brotli **TTL 5 menit**, single-flight lock `extra_news_lock_v1`, kill switch `EXTRA_NEWS_FEEDS_DISABLED=1`, klasifikasi `detectCat` dari `newscat.js`, **tanpa** memanggil `translateNewItems`).
+- `api/feeds.js`: menambahkan endpoint `GET /api/feeds?type=extra_news` (0 slot Vercel baru, gated `requireAppKey`, 1 key Redis `extra_news_cache_v1` terkompresi brotli **TTL 5 menit**, single-flight lock `extra_news_lock_v1`, master kill switch `EXTRA_NEWS_FEEDS_DISABLED=1` + switch khusus tab `NEWS` `EXTRA_NEWS_TAB_DISABLED=1` agar `S535` Ringkasan tetap bisa hidup mandiri, klasifikasi `detectCat` dari `newscat.js`, **tanpa** memanggil `translateNewItems`).
 - `index.html` & `sw.js`: `APP_VERSION` lockstep `2026.12.26.1`. Tab `NEWS` menarik `/api/feeds?type=extra_news` secara paralel (fail-open, throttle 4 menit), menggabungkannya secara kronologis dengan FinancialJuice (dedup judul ternormalisasi), dan menampilkan badge sumber teks tanpa emoji (`.item-src-badge`). `INIT_GUIDS` dan `_fetchNewsTranslations` tetap 100% milik FinancialJuice.
 - `test/headline_cluster.test.js`: menambahkan uji `isForexRelevant` (5/5 hijau).
 
