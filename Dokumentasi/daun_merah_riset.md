@@ -52,12 +52,11 @@ Menutup hampir seluruh celah kuantitatif vs `Althaf And Brothers` tanpa biaya AP
   - Menangkap bersih: US-China trade truce (58 item / 9 feed -> 1), Core PCE Nov (25 item / 4 feed -> 1), EIA Crude Inventories (18 item / 2 feed -> 1), BoJ Ueda AI/rate (13 item -> 1), ECB Stournaras pause (8 item -> 1), US 5Y TIPS 2,712% (3 item -> 1), Japan services PPI 3,7% (3 item -> 1), Canada GDP 0,2% (2 item -> 1), Tokyo Core CPI `FJ`↔`AF_ALL` (yang gagal di Jaccard `j=0,21`).
   - Menolak bersih semua false merge `B2` di atas.
 
-**4. Tiga perbaikan wajib sebelum implementasi ke produksi (`api/_headline_cluster.js`):**
-1. **Validasi konflik level-cluster (anti union-find chaining):** saat menggabung dua node/cluster, cek `indicatorConflict` dan `dirConflict` terhadap **seluruh anggota cluster** — bukan hanya pasangan tepi (audit menemukan `Tokyo overall CPI` ikut terseret masuk cluster `core_cpi` lewat node perantara).
-2. **Guard tanggal eksplisit + entitas geopolitik:** tambahkan regex tanggal (`12/25/26` vs `12/24/26`) agar judul pola `Eco Data` tidak tergabung, serta entitas geopolitik (`Finland`, `Russia`, `Ukraine`, `Iran`, `Israel`, `Trump`, `UAE`) agar berita breaking lintas media tidak terpecah.
-3. **Direction guard wajib di `crude_inventories`:** cegah judul `stocks rise/build` tergabung dengan `stocks fall/draw`.
-
-**Batas bukti.** Uji dilakukan pada satu snapshot tanggal `2026-12-26` (libur Natal). Sebelum menyambung sumber baru ke prompt Ringkasan produksi, jalankan mode *shadow* 1–2 minggu pada hari bursa normal untuk memastikan *false merge rate* < 2–3%.
+**4. Hasil verifikasi ulang `B4_3LAYER_FIXED` (`scratch/eval_dedup_v4.js`):**
+Ketiga perbaikan telah dikodekan dan diuji ulang: (a) **validasi konflik level-cluster** (anti union-find chaining), (b) **guard tanggal eksplisit + bulan referensi + entitas geopolitik** (`Finland`/`Russia`/`Ukraine`/`Iran`/`Israel`/`Trump`/`UAE`), dan (c) **direction guard** di `crude_inventories` (termasuk pola `inventories up/down`, `rose/fell`).
+- **Suite regresi adversarial:** **20/20 PASS** (9/9 *must-merge* + 11/11 *must-not-merge*, termasuk FOMC Jul vs Des, Tokyo Overall vs Core vs ex-food-energy CPI, Unemployment vs Jobs Ratio, Diesel vs Gasoline, Eco Data 12/24 vs 12/25, EIA stocks rise vs fall, Fed hike vs dot plot, NFP vs Unemployment, BoC vs Fed same day, Oct vs Nov GDP).
+- **Corpus live 1.061 item (42 feed):** `1.061 -> 847` cluster (**-20,2%**), **51 cluster lintas-sumber** diaudit satu per satu dengan **0 false merge**, **0 chaining violation**, **0 date violation**, **0 time-gate violation**.
+- **Batas tersisa sebelum produksi:** tetap baru **1 snapshot hari libur Natal (`2026-12-26`)** dan belum diuji dari **IP datacenter Vercel** (bisa berbeda HTTP 403/rate-limit dari laptop lokal). Langkah aman selanjutnya: buat `api/_headline_cluster.js` dalam mode *shadow* pada hari bursa normal (pekan NFP/CPI/FOMC) sebelum mengubah prompt Ringkasan produksi.
 
 ### [2026-12-26] Pemetaan Peran Hedge Fund & Evaluasi Fitur Ringkasan vs Standar Investment Analyst
 
